@@ -1,6 +1,6 @@
 ---
 name: courier-preferences
-description: Preference rozvozu kurýrů Kuryr1, Kuryr2 a Kuryr3 (časová okna a lokality v Praze) pro výběr kurýra k objednávce.
+description: Preference rozvozu kurýrů Kuryr1 a Kuryr2 (časová okna a lokality v Praze) pro výběr kurýra k objednávce.
 ---
 
 # Preference kurýrů
@@ -12,8 +12,6 @@ Pizza Koordinator po schválení adminem (skill `preference-change-approval`).
 |--------|--------------------|------------|-------------|--------------------------|---------------------------|
 | Kuryr1 | kuryr1@jjazdev.org | Po–Pá      | 10:00–14:00 | Praha 1, Praha 2, Praha 3 | Jezdí na kole, max 3 pizzy |
 | Kuryr2 | kuryr2@jjazdev.org | Po–Pá      | 16:00–22:00 | Praha 4, Praha 5          | Skútr, i větší objednávky  |
-| Kuryr3 | kuryr3@jjazdev.org | So–Ne      | 11:00–21:00 | Praha 6, Praha 7, Praha 8 | Auto, víkendy celý den     |
-| Kuryr3 | kuryr3@jjazdev.org | Po–Pá      | 18:00–22:00 | Praha 6, Praha 7, Praha 8 | Ve všední dny jen večer    |
 
 ## Jak vybírat
 
