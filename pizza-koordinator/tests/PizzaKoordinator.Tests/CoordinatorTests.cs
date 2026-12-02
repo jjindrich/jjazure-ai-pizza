@@ -64,9 +64,9 @@ public sealed class CoordinatorStateTests
         state.TryTrack(order);
 
         Assert.Null(state.TryAssign(order, "Kuryr2"));
-        Assert.Equal("Kuryr2", state.TryAssign(order, "Kuryr3"));
+        Assert.Equal("Kuryr2", state.TryAssign(order, "Kuryr1"));
         state.Unassign(order);
-        Assert.Null(state.TryAssign(order, "Kuryr3"));
+        Assert.Null(state.TryAssign(order, "Kuryr1"));
     }
 
     [Fact]

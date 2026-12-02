@@ -6,7 +6,7 @@ jeho nasazovaci konfigurace take pouziva anonymizovane identifikatory.
 
 ## Aktualni prostredi
 
-Nasledujici hodnoty jsou snimek stavu overeneho 27. 11. 2026 po 20:31 CET;
+Nasledujici hodnoty jsou snimek stavu overeneho 1. 12. 2026;
 revize, image a ID Workeru se pri dalsim nasazeni mohou zmenit.
 ID tenanta, subscription a konkretnich objektu jsou anonymizovana; pred spustenim
 prikladu s `<...>` dosadte hodnoty sveho prostredi.
@@ -21,8 +21,8 @@ prikladu s `<...>` dosadte hodnoty sveho prostredi.
 | Orders API | `https://pizza-orders.proudflower-ac7d0444.swedencentral.azurecontainerapps.io` |
 | Orders API revision | `pizza-orders--0000007`, image digest `sha256:f4b62849b6879a24d8994112504403528590edae4c14e06dd0d326a5d72ec13e` |
 | Foundry projekt | `ai-pizza-22df-k5ihazv` / `pizza-ordering-agent` |
-| Gateway (DMZ, verejny ingress) | `ca-pizzakoordinator--0000008`, UAMI `id-pizzakoordinator-gateway`, image digest `sha256:3aa30717289b13f55d7f492e77d0de0e3892fedc13ad5acae3eb3ac4d72b292e` |
-| Worker (ACA Sandbox, aktivni) | `<WORKER_SANDBOX_ID>`, label `app=pizzakoordinator-worker`, image digest `sha256:e040d761ac07df11443ca1d90e67cf9e8bdfa3e1f15d083553aa14e441c23a46` |
+| Gateway (DMZ, verejny ingress) | `ca-pizzakoordinator--0000009`, UAMI `id-pizzakoordinator-gateway`, image digest `sha256:3aa30717289b13f55d7f492e77d0de0e3892fedc13ad5acae3eb3ac4d72b292e` |
+| Worker (ACA Sandbox, aktivni) | `<WORKER_SANDBOX_ID>`, label `app=pizzakoordinator-worker`, image digest `sha256:e9e8cba6298c7f54a7536c7c22d5cad5e4ddaa9d529e82f28ad37b6aec2d65a2` |
 | SandboxGroup / identita | `sbg-pizzakoordinator` / existujici UAMI `id-pizzakoordinator` |
 | Privatni Express environment | `cae-pizzakoordinator-sandbox`, public network access `Disabled` |
 | Private Endpoint | `pe-sbg-pizzakoordinator` v `vnet-pizza-22df/snet-private-endpoints` |
@@ -43,8 +43,9 @@ a v importovanem ZIPu:
 | Agent User ID / UPN | `<AGENT_USER_ID>` / `pizzakoordinator@jjazdev.org` |
 | Sponsor | `jjadmin@jjazdev.org` (`<SPONSOR_OBJECT_ID>`) |
 | Worker UAMI `id-pizzakoordinator` client ID / principal ID | `<WORKER_CLIENT_ID>` / `<WORKER_PRINCIPAL_ID>` |
-| Foundry agent | `pizza-koordinator-agent`, aktivni verze `6`, model `gpt-5-mini` |
-| Foundry skills | `courier-preferences`, `delivery-coordination`, `preference-change-approval`, vsechny verze `2` |
+| Foundry agent | `pizza-koordinator-agent`, aktivni verze `7`, model `gpt-5-mini` |
+| Foundry skills | `courier-preferences` a `delivery-coordination` verze `3`; `preference-change-approval` verze `2` |
+| Kuryri | `kuryr1@jjazdev.org` a `kuryr2@jjazdev.org` |
 
 Sablona a instance jsou navazane na stejny blueprint. Worker pouziva blueprint
 jako `AzureAd__ClientId` s credentials; federovany credential
@@ -52,11 +53,14 @@ jako `AzureAd__ClientId` s credentials; federovany credential
 Gateway pouziva stejny `AzureAd__ClientId` jen k overeni prichozich Teams tokenu,
 bez credentials, a s nastavenymi credentials odmitne start.
 
-Po poslednim nasazeni 27. 11. bezi revize `ca-pizzakoordinator--0000008` se 100 %
-provozu a jeden Worker Sandbox je `Running`. Predchozi dva Sandboxy jsou `Stopped`,
-nikoli smazane. Pri vymene se neprenesla pametova prirazeni,
-preference ani vazba chatu; kanal se musi znovu navazat a existujici nova objednavka
-muze byt oznamena znovu. `Verify-Deployment.ps1` prosel kontrolou Private Link,
+Pri nasazeni 1. 12. byl Worker se souhlasem uzivatele vymenen a stary Sandbox
+zustal zastaveny. Jeho stav v pameti, vcetne prirazeni a cekajicich schvaleni,
+se neprenesl; kanal je nutne znovu navazat zpravou `@Pizza Koordinator ahoj`
+a existujici nova objednavka muze byt oznamena znovu. Zachovane preference obou
+kuryru byly predem porovnany s aktivnim skillem. Bezi jeden Worker, Gateway
+hlasi pripravenost a agent na primy dotaz uvedl oba kuryry.
+
+Pri predchozim nasazeni 27. 11. `Verify-Deployment.ps1` prosel kontrolou Private Link,
 hranice identit, RBAC, aktivni operace `scheduleMeeting` a dokonceneho read-only
 OpenAPI volani `listDeliveries`. Pocet sledovanych objednavek z tohoto testu neni
 poctem novych objednavek. Stary workspace `log-pizza-22df` zustal nedotcen; ACA vytvoril samostatny

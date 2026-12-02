@@ -18,7 +18,7 @@ param(
     [string]$Location = 'swedencentral',
     [string]$IdentityName = 'id-pizzakoordinator',
     [string]$AdminUpn = 'jjadmin@jjazdev.org',
-    [string[]]$Couriers = @('Kuryr1', 'Kuryr2', 'Kuryr3'),
+    [string[]]$Couriers = @('Kuryr1', 'Kuryr2'),
     [string]$Domain = 'jjazdev.org',
     [switch]$PrepareOnly,
     [string]$GatewayImage,

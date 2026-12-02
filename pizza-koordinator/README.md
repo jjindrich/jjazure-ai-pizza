@@ -1,7 +1,8 @@
 # Pizza Koordinator
 
 Autonomní agent v Microsoft Teams kanálu, který hlídá nové objednávky pizzy
-z Orders API a koordinuje jejich rozvoz mezi kurýry **Kuryr1**, **Kuryr2** a **Kuryr3**.
+z Orders API a koordinuje jejich rozvoz mezi kurýry **Kuryr1** (`kuryr1@jjazdev.org`)
+a **Kuryr2** (`kuryr2@jjazdev.org`).
 Vychází z ukázky [`mvp-pizzaops`](../mvp-pizzaops), kterou nemění.
 
 ## Jak to funguje

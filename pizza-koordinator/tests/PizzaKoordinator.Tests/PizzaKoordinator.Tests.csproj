@@ -21,5 +21,6 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="..\..\foundry\pizzakoordinator\azure.yaml" Link="Foundry\azure.yaml" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\src\PizzaKoordinator.Worker\appsettings.json" Link="Worker\appsettings.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

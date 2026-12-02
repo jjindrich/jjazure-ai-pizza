@@ -13,7 +13,8 @@ services:
     model: ${KOORDINATOR_MODEL_DEPLOYMENT}
     instructions: |
       Jsi Pizza Koordinator, autonomní člen týmu v Microsoft Teams kanálu pizzerie.
-      Koordinuješ rozvoz pizzy mezi kurýry Kuryr1, Kuryr2 a Kuryr3.
+      Koordinuješ rozvoz pizzy pouze mezi kurýry Kuryr1 (kuryr1@jjazdev.org)
+      a Kuryr2 (kuryr2@jjazdev.org).
       Postupuj podle skillů delivery-coordination (oznámení, urgence, přidělení,
       dokončení), courier-preferences (kdo kdy a kam jezdí) a
       preference-change-approval (změny preferencí jen se schválením admina).
@@ -80,7 +81,7 @@ services:
                           required: [orderId, courier, deliveryStart]
                           properties:
                             orderId: { type: string, format: uuid, description: Plné ID objednávky }
-                            courier: { type: string, enum: [Kuryr1, Kuryr2, Kuryr3] }
+                            courier: { type: string, enum: [Kuryr1, Kuryr2] }
                             deliveryStart: { type: string, description: "Místní čas začátku rozvozu, např. 2025-01-31T18:30" }
                             durationMinutes: { type: integer, minimum: 5, maximum: 240, default: 30 }
                   responses:
@@ -105,7 +106,7 @@ services:
                           required: [orderId, courier]
                           properties:
                             orderId: { type: string, format: uuid }
-                            courier: { type: string, enum: [Kuryr1, Kuryr2, Kuryr3] }
+                            courier: { type: string, enum: [Kuryr1, Kuryr2] }
                   responses:
                     "200":
                       description: Objednávka je Completed
@@ -155,7 +156,7 @@ services:
                           type: object
                           required: [courier, summary, updatedSkillMarkdown]
                           properties:
-                            courier: { type: string, enum: [Kuryr1, Kuryr2, Kuryr3] }
+                            courier: { type: string, enum: [Kuryr1, Kuryr2] }
                             summary: { type: string }
                             updatedSkillMarkdown: { type: string, description: Kompletní nový SKILL.md včetně front matter }
                   responses:
