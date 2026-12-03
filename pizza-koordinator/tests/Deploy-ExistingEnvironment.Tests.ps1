@@ -55,11 +55,11 @@ $global:DeploymentTest.Calls.Add(@{ Kind = 'Orders'; Tenant = $McpTenantId })
 param($OrdersApiUrl, $ResourceGroup, $SubscriptionId, $TenantId, $EnvironmentName, $Registry, $FoundryAccount, $FoundryProject, [switch]$PrepareOnly, $BlueprintId, $GatewayImage, $WorkerImage, [switch]$ReplaceWorker)
 $kind = if ($PrepareOnly) { 'Prepare' } else { 'Deploy' }
 $global:DeploymentTest.Calls.Add(@{ Kind = $kind; Tenant = $TenantId; Subscription = $SubscriptionId })
-[pscustomobject]@{ MessagingEndpoint = 'https://gateway.example.test/api/messages'; WorkerIdentityPrincipalId = 'worker'; FoundryEndpoint = 'https://foundry.example.test'; ApiUrl = 'https://gateway.example.test'; ToolAudience = 'api://tool-test' }
+[pscustomobject]@{ MessagingEndpoint = 'https://gateway.example.test/api/messages'; WorkerIdentityPrincipalId = 'worker'; GatewayIdentityPrincipalId = 'gateway'; FoundryEndpoint = 'https://foundry.example.test'; ApiUrl = 'https://gateway.example.test'; ToolAudience = 'api://tool-test' }
 '@
         'Register-PizzaKoordinator.ps1' = @'
-param($MessagingEndpoint, $WorkerIdentityPrincipalId, $TenantId, $TeamsAppId)
-$global:DeploymentTest.Calls.Add(@{ Kind = 'Register'; Tenant = $TenantId; TeamsApp = $TeamsAppId })
+param($MessagingEndpoint, $WorkerIdentityPrincipalId, $GatewayIdentityPrincipalId, $TenantId, $TeamsAppId)
+$global:DeploymentTest.Calls.Add(@{ Kind = 'Register'; Tenant = $TenantId; TeamsApp = $TeamsAppId; Gateway = $GatewayIdentityPrincipalId })
 @{ agentBlueprintId = $global:DeploymentTest.Blueprint } | ConvertTo-Json | Set-Content (Join-Path $PSScriptRoot '..\a365.generated.config.json')
 '@
         'Deploy-FoundryAgent.ps1' = @'
@@ -95,6 +95,9 @@ $global:DeploymentTest.Calls.Add(@{ Kind = 'Verify'; Subscription = $Subscriptio
     }
     if (($calls | Where-Object { $_.Kind -eq 'Register' }).TeamsApp -ne $parameters.TeamsAppId) {
         throw 'Registration did not receive the selected Teams app ID.'
+    }
+    if (($calls | Where-Object { $_.Kind -eq 'Register' }).Gateway -ne 'gateway') {
+        throw 'Registration did not federate the Gateway identity.'
     }
 
     $calls.Clear()

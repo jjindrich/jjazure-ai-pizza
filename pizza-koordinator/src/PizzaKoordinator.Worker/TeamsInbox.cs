@@ -1,95 +1,60 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
-using System.Threading.Channels;
 
 namespace PizzaKoordinator.Worker;
 
-/// <summary>Internal processing of Teams messages that the DMZ Gateway has already authenticated and forwarded.</summary>
-public sealed partial class TeamsInbox(
-    Coordinator coordinator,
-    CoordinatorState state,
-    KoordinatorOptions options,
-    IGraphClient graph,
-    ILogger<TeamsInbox> logger) : BackgroundService
+/// <summary>
+/// One Teams turn relayed by the DMZ Gateway: runs the agent and returns the reply activity,
+/// which the Gateway (the Teams-facing bot) sends back into the same conversation.
+/// </summary>
+public sealed partial class TeamsInbox(Coordinator coordinator, CoordinatorState state, KoordinatorOptions options)
 {
-    private const string SeenReaction = "👀";
-    private readonly Channel<JsonElement> _queue = Channel.CreateBounded<JsonElement>(new BoundedChannelOptions(100) { SingleReader = true });
-
-    public bool TryEnqueue(JsonElement activity) => _queue.Writer.TryWrite(activity.Clone());
-
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    /// <summary>Returns the reply activity JSON, or null when there is nothing to answer.</summary>
+    public async Task<string?> HandleAsync(JsonElement activity, CancellationToken ct)
     {
-        await foreach (var activity in _queue.Reader.ReadAllAsync(stoppingToken))
-        {
-            try { await HandleAsync(activity, stoppingToken); }
-            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
-            {
-                logger.LogError(ex, "Processing a forwarded Teams activity failed");
-            }
-        }
-    }
-
-    public async Task HandleAsync(JsonElement activity, CancellationToken ct)
-    {
-        if (!activity.TryGetProperty("type", out var type) || type.GetString() != "message") return;
+        if (!activity.TryGetProperty("type", out var type) || type.GetString() != "message") return null;
         var inbound = coordinator.Capture(activity);
         var text = Mention().Replace(inbound.Text ?? "", "").Trim();
-        if (text.Length == 0) return;
-        await MarkSeenAsync(activity, inbound, ct);
+        if (text.Length == 0) return null;
 
         if (Decision().Match(text) is { Success: true } match)
         {
             var approve = match.Groups[1].Value.StartsWith("schval", StringComparison.OrdinalIgnoreCase)
                 || match.Groups[1].Value.StartsWith("approve", StringComparison.OrdinalIgnoreCase);
-            await coordinator.ReplyAsync(inbound.Reply, await coordinator.DecideAsync(inbound.Sender, approve, match.Groups[2].Value, ct), ct);
-            return;
+            return ReplyActivity(await coordinator.DecideAsync(inbound.Sender, approve, match.Groups[2].Value, ct), options, state.TeamsUserIds);
         }
 
         var sender = inbound.Sender;
         var courier = options.FindSender(sender.AadObjectId, sender.Name);
         if (courier is not null) state.CourierActivity();
         var role = courier is not null ? $"kuryr {courier.Name}" : options.IsAdmin(sender.AadObjectId) ? "admin" : "jiny uzivatel";
-        await coordinator.ReplyAsync(inbound.Reply, await coordinator.AskAsync($"""
+        var reply = await coordinator.AskAsync($"""
             ZPRAVA_Z_TEAMS
             Odesilatel: {sender.Name} (role: {role})
             Text: {text}
-            """, ct), ct);
+            """, ct);
+        return string.IsNullOrWhiteSpace(reply) ? null : ReplyActivity(reply, options, state.TeamsUserIds);
     }
 
-    private async Task MarkSeenAsync(JsonElement activity, Inbound inbound, CancellationToken ct)
+    /// <summary>Message activity whose "@Name" tokens become real Teams mentions.</summary>
+    internal static string ReplyActivity(string text, KoordinatorOptions options, IReadOnlyDictionary<string, string>? teamsUserIds = null)
     {
-        if (MessagePath(activity) is not { } path) return;
-        try { await graph.ReactAsync(inbound.Reply, path, SeenReaction, ct); }
-        catch (Exception ex) when (!ct.IsCancellationRequested)
+        var (normalized, people) = options.FindMentions(text.Trim());
+        var entities = new JsonArray();
+        foreach (var (name, id) in people)
         {
-            logger.LogWarning(ex, "Marking the Teams message as seen failed");
+            normalized = Regex.Replace(normalized, "@" + Regex.Escape(name) + @"(?!\w)", $"<at>{name}</at>");
+            entities.Add(new JsonObject
+            {
+                ["type"] = "mention",
+                ["text"] = $"<at>{name}</at>",
+                ["mentioned"] = new JsonObject { ["id"] = teamsUserIds?.GetValueOrDefault(id) ?? id, ["name"] = name }
+            });
         }
-    }
-
-    /// <summary>Graph path of the inbound Teams message: a chat message, channel post or channel reply.</summary>
-    internal static string? MessagePath(JsonElement activity)
-    {
-        var messageId = Get(activity, "id");
-        var conversation = Get(activity, "conversation", "id");
-        if (messageId is null || conversation is null) return null;
-        Func<string, string> e = Uri.EscapeDataString;
-        if (Get(activity, "conversation", "conversationType") != "channel")
-            return $"chats/{e(conversation)}/messages/{e(messageId)}";
-
-        var team = Get(activity, "channelData", "team", "aadGroupId");
-        var channel = Get(activity, "channelData", "channel", "id");
-        if (team is null || channel is null) return null;
-        var parts = conversation.Split(";messageid=");
-        var root = parts.Length > 1 ? parts[1] : messageId;
-        var post = $"teams/{e(team)}/channels/{e(channel)}/messages/{e(root)}";
-        return root == messageId ? post : $"{post}/replies/{e(messageId)}";
-    }
-
-    private static string? Get(JsonElement element, params string[] path)
-    {
-        foreach (var name in path)
-            if (element.ValueKind != JsonValueKind.Object || !element.TryGetProperty(name, out element)) return null;
-        return element.ValueKind == JsonValueKind.String ? element.GetString() : null;
+        var activity = new JsonObject { ["type"] = "message", ["text"] = normalized };
+        if (entities.Count > 0) activity["entities"] = entities;
+        return activity.ToJsonString();
     }
 
     [GeneratedRegex(@"\b(schval\w*|approve\w*|zamit\w*|reject\w*)\s+([0-9a-f]{6})\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

@@ -5,18 +5,26 @@ description: Autonomní koordinace rozvozu pizzy v Teams kanálu - oznámení no
 
 # Koordinace rozvozu
 
-Bridge ti posílá zprávy s těmito typy. Tvoje textová odpověď se vždy pošle do Teams kanálu.
+Bridge ti posílá zprávy s těmito typy.
+
+- `NOVA_OBJEDNAVKA` a `URGENCE` jsou proaktivní: zprávu pošli do Teams kanálu nástrojem
+  `workiq_teams` (`SendMessageToChannel`, parametr `content`) a jako odpověď vrať přesně
+  odeslaný text. Lidi označ zápisem `@Kuryr1`, `@Kuryr2`, `@JJ Admin` – nástroj z něj
+  udělá skutečnou zmínku (notifikaci). Jiné zápisy jmen zmínku nevytvoří.
+- `ZPRAVA_Z_TEAMS` je zpráva od člověka: odpověz jen textem, Gateway ho doručí do stejné
+  konverzace. `workiq_teams` na odpověď nepoužívej. Kurýra označ `@Kuryr1`/`@Kuryr2`,
+  jen když ho opravdu potřebuješ upozornit.
 
 ## NOVA_OBJEDNAVKA
 1. Krátce shrň objednávku (krátké ID, adresa, položky).
 2. Podle skillu `courier-preferences` doporuč nejvhodnějšího kurýra a navrhni čas rozvozu
    (typicky za 30–45 minut od aktuálního času).
-3. Vyzvi Kuryr1 a Kuryr2, ať se domluví, kdo objednávku rozveze, a ať odpoví
+3. Označ `@Kuryr1 @Kuryr2` a vyzvi je, ať se domluví, kdo objednávku rozveze, a ať odpoví
    s @Pizza Koordinator (např. „@Pizza Koordinator beru 3f2a1b9c v 18:30“).
 
 ## URGENCE
-Na objednávku nikdo nereagoval. Napiš krátkou, zdvořilou, ale důraznou urgenci,
-připomeň adresu a doporučeného kurýra. Neopakuj celé oznámení.
+Na objednávku nikdo nereagoval. Označ `@Kuryr1 @Kuryr2` a napiš krátkou, zdvořilou, ale
+důraznou urgenci, připomeň adresu a doporučeného kurýra. Neopakuj celé oznámení.
 
 ## ZPRAVA_Z_TEAMS
 - Kurýr převezme objednávku („beru“, „vezmu“, „rozvezu“…): zavolej `assignDelivery`

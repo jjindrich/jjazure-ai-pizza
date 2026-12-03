@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.RegularExpressions;
 
 namespace PizzaKoordinator.Worker;
 
@@ -11,7 +12,10 @@ public sealed class KoordinatorOptions
     public string PreferencesSkillName { get; set; } = "courier-preferences";
     public string? OrdersApiUrl { get; set; }
     public string AdminEmail { get; set; } = "jjadmin@jjazdev.org";
+    public string AdminName { get; set; } = "JJ Admin";
     public string? AdminAadObjectId { get; set; }
+    public string WorkIqTeamsUrl { get; set; } = "https://agent365.svc.cloud.microsoft/agents/servers/mcp_TeamsServer";
+    public string WorkIqScope { get; set; } = "ce5029ee-c1d3-45c0-bdcc-efb5a4245687/.default";
     public string TimeZone { get; set; } = "Europe/Prague";
     public int PollSeconds { get; set; } = 30;
     public int UrgeAfterMinutes { get; set; } = 3;
@@ -33,6 +37,28 @@ public sealed class KoordinatorOptions
     public bool IsAdmin(string? aadObjectId) =>
         !string.IsNullOrWhiteSpace(AdminAadObjectId) &&
         string.Equals(AdminAadObjectId, aadObjectId, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>People the agent may @mention: couriers and the admin with a known Entra object ID.</summary>
+    public IEnumerable<(string Name, string Id)> Mentionable()
+    {
+        foreach (var courier in Couriers.Where(c => !string.IsNullOrWhiteSpace(c.AadObjectId)))
+            yield return (courier.Name, courier.AadObjectId!);
+        if (!string.IsNullOrWhiteSpace(AdminAadObjectId)) yield return (AdminName, AdminAadObjectId);
+    }
+
+    /// <summary>Normalizes "@Name" to the configured spelling and returns the people mentioned in the text.</summary>
+    public (string Text, List<(string Name, string Id)> People) FindMentions(string text)
+    {
+        var people = new List<(string Name, string Id)>();
+        foreach (var person in Mentionable().OrderByDescending(p => p.Name.Length))
+        {
+            var pattern = new Regex("@" + Regex.Escape(person.Name) + @"(?!\w)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            if (!pattern.IsMatch(text)) continue;
+            text = pattern.Replace(text, "@" + person.Name);
+            people.Add(person);
+        }
+        return (text, people);
+    }
 
     /// <summary>Only the DMZ Gateway's managed identity may call the Worker.</summary>
     public bool IsGatewayCaller(ClaimsPrincipal user) =>
