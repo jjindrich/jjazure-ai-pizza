@@ -171,6 +171,7 @@ public sealed class ChannelCaptureTests
         Assert.Equal("channel;messageid=42", inbound.Reply.ConversationId);
         Assert.Equal(("courier-1", "Kuryr1", "message", "ahoj"), (inbound.Sender.AadObjectId, inbound.Sender.Name, inbound.Type, inbound.Text));
         Assert.Contains("agent-user", inbound.Reply.AgenticIdentity);
+        Assert.Equal("user", state.TeamsUserIds["COURIER-1"]);
         coordinator.Capture(Activity("email", "channel", "mail-channel"));
         Assert.Equal("channel;messageid=42", state.Channel?.ConversationId);
     }
@@ -196,8 +197,6 @@ public sealed class MeetingSchedulingTests
 
         public Task SendMailAsync(ChannelIdentity identity, string to, string subject, string body, CancellationToken ct) =>
             MailError is null ? Task.CompletedTask : Task.FromException(MailError);
-
-        public Task ReactAsync(ChannelIdentity identity, string messagePath, string reaction, CancellationToken ct) => Task.CompletedTask;
     }
 
     private static Coordinator Create(CoordinatorState state, IGraphClient graph, KoordinatorOptions? options = null, OrdersClient? orders = null) =>
@@ -389,11 +388,59 @@ public sealed class TeamsReplyTests
     }
 #pragma warning restore OPENAI001
 
-    [Theory]
-    [InlineData("""{"id":"m1","conversation":{"id":"19:a@unq.gbl.spaces","conversationType":"personal"}}""", "chats/19%3Aa%40unq.gbl.spaces/messages/m1")]
-    [InlineData("""{"id":"r1","conversation":{"id":"19:c@thread.tacv2;messageid=r1","conversationType":"channel"},"channelData":{"team":{"aadGroupId":"g"},"channel":{"id":"19:c@thread.tacv2"}}}""", "teams/g/channels/19%3Ac%40thread.tacv2/messages/r1")]
-    [InlineData("""{"id":"m2","conversation":{"id":"19:c@thread.tacv2;messageid=r1","conversationType":"channel"},"channelData":{"team":{"aadGroupId":"g"},"channel":{"id":"19:c@thread.tacv2"}}}""", "teams/g/channels/19%3Ac%40thread.tacv2/messages/r1/replies/m2")]
-    [InlineData("""{"id":"m3","conversation":{"id":"19:c@thread.tacv2","conversationType":"channel"},"channelData":{}}""", null)]
-    public void Seen_reaction_targets_the_inbound_message(string json, string? expected) =>
-        Assert.Equal(expected, TeamsInbox.MessagePath(JsonDocument.Parse(json).RootElement));
+    private static readonly KoordinatorOptions People = new()
+    {
+        Couriers = [new() { Name = "Kuryr1", AadObjectId = "oid-1" }, new() { Name = "Kuryr2", AadObjectId = "oid-2" }],
+        AdminAadObjectId = "oid-admin"
+    };
+
+    [Fact]
+    public void Reply_names_become_teams_mentions_with_known_teams_ids()
+    {
+        var reply = JsonNode.Parse(TeamsInbox.ReplyActivity("Bere to @kuryr1, ne @Kuryr2; @Kuryr10 neexistuje.", People,
+            new Dictionary<string, string> { ["oid-1"] = "29:one" }))!;
+        Assert.Equal("Bere to <at>Kuryr1</at>, ne <at>Kuryr2</at>; @Kuryr10 neexistuje.", reply["text"]!.ToString());
+        var mentioned = reply["entities"]!.AsArray().Select(e => (e!["text"]!.ToString(), e["mentioned"]!["id"]!.ToString())).ToArray();
+        Assert.Equal([("<at>Kuryr1</at>", "29:one"), ("<at>Kuryr2</at>", "oid-2")], mentioned);
+        Assert.Null(JsonNode.Parse(TeamsInbox.ReplyActivity("Mame 5 objednavek.", People))!["entities"]);
+    }
+
+    [Fact]
+    public void Work_iq_post_is_html_with_a_diff_block_and_mentions()
+    {
+        var workIq = new WorkIqTeams(People, new CoordinatorState(TimeProvider.System), null!, null!, NullLogger<WorkIqTeams>.Instance);
+        var (html, people) = workIq.Format("@jj admin, zmena <x>:\r\n```diff\n+ B\n- b\n```\nSchvalte.");
+        Assert.Equal("@JJ Admin, zmena &lt;x&gt;:<br><pre>+ B\n- b</pre><br>Schvalte.", html);
+        Assert.Equal([("JJ Admin", "oid-admin")], people);
+    }
+
+    [Fact]
+    public async Task Mcp_facade_lists_one_tool_and_rejects_unknown_calls()
+    {
+        var workIq = new WorkIqTeams(People, new CoordinatorState(TimeProvider.System), null!, null!, NullLogger<WorkIqTeams>.Instance);
+        async Task<JsonNode> Rpc(string json) => ResultJson(await workIq.McpAsync(JsonNode.Parse(json)!.AsObject(), default));
+
+        Assert.Equal(202, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+            await workIq.McpAsync(JsonNode.Parse("""{"jsonrpc":"2.0","method":"notifications/initialized"}""")!.AsObject(), default)).StatusCode);
+        Assert.Equal("2025-03-26", (await Rpc("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"""))["result"]!["protocolVersion"]!.ToString());
+        var tool = Assert.Single((await Rpc("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}"""))["result"]!["tools"]!.AsArray())!;
+        Assert.Equal(WorkIqTeams.ToolName, tool["name"]!.ToString());
+        Assert.Contains("@Kuryr1, @Kuryr2, @JJ Admin", tool["description"]!.ToString());
+        Assert.Equal(-32601, (await Rpc("""{"jsonrpc":"2.0","id":3,"method":"resources/list"}"""))["error"]!["code"]!.GetValue<int>());
+        var unknown = await Rpc("""{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"other","arguments":{"content":"x"}}}""");
+        Assert.True(unknown["result"]!["isError"]!.GetValue<bool>());
+        var unbound = await Rpc("""{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"SendMessageToChannel","arguments":{"content":"ahoj"}}}""");
+        Assert.True(unbound["result"]!["isError"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public void Work_iq_replies_are_read_from_json_or_the_last_sse_event()
+    {
+        Assert.Equal(1, WorkIqTeams.ParseRpc("""{"id":1}""")!["id"]!.GetValue<int>());
+        Assert.Equal(2, WorkIqTeams.ParseRpc("event: message\ndata: {\"id\":1}\n\ndata: {\"id\":2}\n")!["id"]!.GetValue<int>());
+        Assert.Null(WorkIqTeams.ParseRpc(" "));
+    }
+
+    private static JsonNode ResultJson(IResult result) =>
+        JsonSerializer.SerializeToNode(Assert.IsAssignableFrom<IValueHttpResult>(result).Value)!;
 }

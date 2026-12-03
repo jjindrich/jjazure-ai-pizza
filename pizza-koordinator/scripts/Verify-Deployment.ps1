@@ -48,7 +48,8 @@ if ((Invoke-RestMethod "$url/health/ready" -TimeoutSec 30) -ne 'Healthy') { thro
 $unauthorized = Invoke-WebRequest "$url/v1/deliveries" -SkipHttpErrorCheck -TimeoutSec 30
 if ([int]$unauthorized.StatusCode -ne 401) { throw "Unauthenticated tools returned $($unauthorized.StatusCode), expected 401." }
 
-# DMZ boundary: the Gateway carries neither blueprint credentials nor the Worker identity, and its identity only pulls images.
+# DMZ boundary: the Gateway never carries the Worker identity and federates with the blueprint only through its own identity
+# (Teams replies); its Azure roles only pull images.
 $identity = & az identity show -g $ResourceGroup -n id-pizzakoordinator -o json | ConvertFrom-Json
 $gatewayIdentity = & az identity show -g $ResourceGroup -n id-pizzakoordinator-gateway -o json | ConvertFrom-Json
 $workerIdentities = @($group.identity.userAssignedIdentities.PSObject.Properties.Name)
@@ -56,9 +57,18 @@ if ($workerIdentities.Count -ne 1 -or $workerIdentities[0] -ne $identity.id -or 
     throw 'SandboxGroup must carry only the Worker user-assigned identity.'
 }
 if ($gatewayApp.identity.userAssignedIdentities.PSObject.Properties.Name -contains $identity.id) { throw 'Gateway must not carry the Worker identity.' }
-if ($gatewayApp.properties.template.containers[0].env.name -match '^AzureAd__ClientCredentials') { throw 'Gateway must not hold blueprint credentials.' }
-$blueprintId = ($gatewayApp.properties.template.containers[0].env | Where-Object name -eq 'AzureAd__ClientId').value
+$gatewayEnv = @{}
+$gatewayApp.properties.template.containers[0].env | ForEach-Object { $gatewayEnv[$_.name] = $_.value }
+if ($gatewayEnv['AzureAd__ClientCredentials__0__SourceType'] -ne 'SignedAssertionFromManagedIdentity' -or
+    $gatewayEnv['AzureAd__ClientCredentials__0__ManagedIdentityClientId'] -ne $gatewayIdentity.clientId) {
+    throw 'Gateway must answer Teams with a blueprint credential federated from its own managed identity.'
+}
+$blueprintId = $gatewayEnv['AzureAd__ClientId']
 if ([string]::IsNullOrWhiteSpace($blueprintId)) { throw 'Gateway has no Agent 365 blueprint client ID.' }
+$federated = @(& az ad app federated-credential list --id $blueprintId -o json | ConvertFrom-Json).subject
+foreach ($subject in @($identity.principalId, $gatewayIdentity.principalId)) {
+    if ($subject -notin $federated) { throw "Blueprint has no federated credential for managed identity $subject." }
+}
 $blueprintSp = & az ad sp show --id $blueprintId --query id -o tsv
 $messagingResource = & az ad sp show --id '5a807f24-c9de-44ee-a3a7-329e88a00ffc' --query id -o tsv
 if ([string]::IsNullOrWhiteSpace($blueprintSp) -or [string]::IsNullOrWhiteSpace($messagingResource)) {
@@ -67,6 +77,14 @@ if ([string]::IsNullOrWhiteSpace($blueprintSp) -or [string]::IsNullOrWhiteSpace(
 $grantPage = & az rest --method GET --url "https://graph.microsoft.com/v1.0/oauth2PermissionGrants?`$filter=clientId eq '$blueprintSp'" | ConvertFrom-Json
 $inheritance = & az rest --method GET --url "https://graph.microsoft.com/beta/applications/$blueprintId/microsoft.graph.agentIdentityBlueprint/inheritablePermissions" | ConvertFrom-Json
 Assert-Agent365MessagingGrant -Grants $grantPage -Inheritance $inheritance -MessagingResourceId $messagingResource
+foreach ($server in (Get-Content (Join-Path $root 'ToolingManifest.json') -Raw | ConvertFrom-Json).mcpServers) {
+    $workIqSp = & az ad sp show --id $server.audience --query id -o tsv
+    $grant = $grantPage.value | Where-Object { $_.resourceId -eq $workIqSp -and $_.consentType -eq 'AllPrincipals' }
+    if (-not $grant -or -not (Test-Agent365GrantScope -ExistingScopes $grant.scope -RequiredScope $server.scope) -or
+        -not ($inheritance.value | Where-Object { $_.resourceAppId -eq $server.audience })) {
+        throw "Blueprint is missing the Work IQ grant $($server.scope) for $($server.mcpServerName)."
+    }
+}
 $gatewayRoles = & az role assignment list --assignee $gatewayIdentity.principalId --all --query '[].roleDefinitionName' -o json | ConvertFrom-Json
 if (@($gatewayRoles | Where-Object { $_ -ne 'AcrPull' }).Count -gt 0) { throw "Gateway identity has unexpected roles: $($gatewayRoles -join ', ')." }
 
@@ -93,6 +111,10 @@ try {
     if ($openApi.Count -ne 1 -or
         $openApi[0].openapi.spec.paths.PSObject.Properties['/v1/meetings'].Value.post.operationId -ne 'scheduleMeeting') {
         throw 'The active agent does not expose the scheduleMeeting operation.'
+    }
+    $workIqTool = @($agent.versions.latest.definition.tools | Where-Object { $_.type -eq 'mcp' -and $_.server_label -eq 'workiq_teams' })
+    if ($workIqTool.Count -ne 1 -or 'SendMessageToChannel' -notin @($workIqTool[0].allowed_tools.tool_names)) {
+        throw 'The active agent has no workiq_teams MCP tool limited to SendMessageToChannel.'
     }
     $agent | ConvertTo-Json -Depth 40 | Set-Content (Join-Path $root '.local\deployed-agent.json')
     & azd ai agent invoke 'Proved pouze read-only overeni: pouzij nastroj listDeliveries a strucne vypis pocet sledovanych objednavek. Nic neprideluj, nedokonci, neposilej zpravy ani nemen preference.' |
@@ -132,4 +154,4 @@ finally {
     $env:AZD_ALPHA_ENABLE_AGENTS_MANAGED_HARNESS = $previousAlpha
     Pop-Location
 }
-Write-Host "Verified Gateway: $url; private Sandbox Worker: $($worker.id); auto-suspend/delete disabled; authenticated readiness; Gateway without agent credentials or Sandbox management roles; active agent with three skills and a completed read-only OpenAPI call."
+Write-Host "Verified Gateway: $url; private Sandbox Worker: $($worker.id); auto-suspend/delete disabled; authenticated readiness; Gateway with its own blueprint credential and no Sandbox management roles; Work IQ Teams grant; active agent with three skills, workiq_teams MCP and a completed read-only OpenAPI call."

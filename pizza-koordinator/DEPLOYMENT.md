@@ -6,7 +6,7 @@ jeho nasazovaci konfigurace take pouziva anonymizovane identifikatory.
 
 ## Aktualni prostredi
 
-Nasledujici hodnoty jsou snimek stavu overeneho 1. 12. 2026;
+Nasledujici hodnoty jsou snimek stavu overeneho 3. 12. 2026;
 revize, image a ID Workeru se pri dalsim nasazeni mohou zmenit.
 ID tenanta, subscription a konkretnich objektu jsou anonymizovana; pred spustenim
 prikladu s `<...>` dosadte hodnoty sveho prostredi.
@@ -21,8 +21,8 @@ prikladu s `<...>` dosadte hodnoty sveho prostredi.
 | Orders API | `https://pizza-orders.proudflower-ac7d0444.swedencentral.azurecontainerapps.io` |
 | Orders API revision | `pizza-orders--0000007`, image digest `sha256:f4b62849b6879a24d8994112504403528590edae4c14e06dd0d326a5d72ec13e` |
 | Foundry projekt | `ai-pizza-22df-k5ihazv` / `pizza-ordering-agent` |
-| Gateway (DMZ, verejny ingress) | `ca-pizzakoordinator--0000009`, UAMI `id-pizzakoordinator-gateway`, image digest `sha256:3aa30717289b13f55d7f492e77d0de0e3892fedc13ad5acae3eb3ac4d72b292e` |
-| Worker (ACA Sandbox, aktivni) | `<WORKER_SANDBOX_ID>`, label `app=pizzakoordinator-worker`, image digest `sha256:e9e8cba6298c7f54a7536c7c22d5cad5e4ddaa9d529e82f28ad37b6aec2d65a2` |
+| Gateway (DMZ, verejny ingress) | `ca-pizzakoordinator--0000010`, UAMI `id-pizzakoordinator-gateway`, image digest `sha256:d875b5d6aeb5b9f0da61826f69e3393cc84286560dcaa216eb9c21b6a9cdaee4` |
+| Worker (ACA Sandbox, aktivni) | `<WORKER_SANDBOX_ID>`, label `app=pizzakoordinator-worker`, image digest `sha256:dfae514294f5bce556b170df4d70bb50b412b1f2ee7c106fee07f4b59157e6fd` |
 | SandboxGroup / identita | `sbg-pizzakoordinator` / existujici UAMI `id-pizzakoordinator` |
 | Privatni Express environment | `cae-pizzakoordinator-sandbox`, public network access `Disabled` |
 | Private Endpoint | `pe-sbg-pizzakoordinator` v `vnet-pizza-22df/snet-private-endpoints` |
@@ -43,15 +43,46 @@ a v importovanem ZIPu:
 | Agent User ID / UPN | `<AGENT_USER_ID>` / `pizzakoordinator@jjazdev.org` |
 | Sponsor | `jjadmin@jjazdev.org` (`<SPONSOR_OBJECT_ID>`) |
 | Worker UAMI `id-pizzakoordinator` client ID / principal ID | `<WORKER_CLIENT_ID>` / `<WORKER_PRINCIPAL_ID>` |
-| Foundry agent | `pizza-koordinator-agent`, aktivni verze `7`, model `gpt-5-mini` |
-| Foundry skills | `courier-preferences` a `delivery-coordination` verze `3`; `preference-change-approval` verze `2` |
+| Gateway UAMI `id-pizzakoordinator-gateway` client ID / principal ID | `<GATEWAY_CLIENT_ID>` / `<GATEWAY_PRINCIPAL_ID>` |
+| Foundry agent | `pizza-koordinator-agent`, aktivni verze `8`, model `gpt-5-mini` |
+| Foundry skills | `courier-preferences` verze `3`, `delivery-coordination` verze `4`, `preference-change-approval` verze `3` |
+| Foundry nastroje agenta | MCP `pizza_orders` (`list_new_orders`, `get_order`), MCP `workiq_teams` (`SendMessageToChannel`), OpenAPI `pizzakoordinator_operations` |
 | Kuryri | `kuryr1@jjazdev.org` a `kuryr2@jjazdev.org` |
 
-Sablona a instance jsou navazane na stejny blueprint. Worker pouziva blueprint
-jako `AzureAd__ClientId` s credentials; federovany credential
-`pizzakoordinator-container-app` pouziva principal ID Worker UAMI jako `subject`.
-Gateway pouziva stejny `AzureAd__ClientId` jen k overeni prichozich Teams tokenu,
-bez credentials, a s nastavenymi credentials odmitne start.
+Sablona a instance jsou navazane na stejny blueprint. Worker i Gateway pouzivaji
+blueprint jako `AzureAd__ClientId` s credentialem `SignedAssertionFromManagedIdentity`,
+kazdy se svou UAMI: federovany credential `pizzakoordinator-container-app` ma jako
+`subject` principal ID Worker UAMI, `pizzakoordinator-gateway` principal ID Gateway
+UAMI. Gateway ho pouziva jen pro odpovedi, reakci 👀 a typing v Teams konverzaci;
+bez techto nastaveni odmitne start (mimo `Development` s bypassem).
+
+#### Zmena architektury 3. 12. 2026
+
+Podle referencniho Hermes autopilota (`tkubica12/agent-demos`, `autopilots-on-azure`):
+
+1. Odpoved do Teams posila Gateway (Bot Connector, agentic user), ne Worker.
+   Gateway zpravu hned oznaci 👀, zaradi do fronty a Worker ji zpracuje pres
+   `POST /internal/teams/turn`, ktery vrati text odpovedi.
+2. Proaktivni zpravy (oznameni objednavky, urgence, navrh zmeny preferenci) jdou
+   pres Work IQ Teams MCP `SendMessageToChannel` jako Agent 365 User.
+3. Kuryri a admin jsou oznacovani skutecnymi Teams @zminkami (`mentions` ve Work IQ,
+   `<at>` entity v odpovedi Gateway).
+4. Zmena skillu po schvaleni: nova verze `courier-preferences`, nova verze agenta
+   a nova Foundry konverzace. `Deploy-FoundryAgent.ps1` nove publikuje i zmeny
+   ostatnich skillu z repozitare.
+
+Puvodni pricina nefunkcni zmeny skillu: (a) `Deploy-FoundryAgent.ps1` skilly jen
+zakladal a zmeny z repozitare nikdy nepublikoval, (b) Worker po schvaleni pokracoval
+ve stejne Foundry konverzaci, kde agent mel v historii stary obsah skillu, (c) navrh
+adminovi nebyl spolehlive dorucen ani oznacen zminkou.
+
+Nasazeno pres `Register-PizzaKoordinator.ps1` (Work IQ grant, FIC Gateway),
+`Deploy-PizzaKoordinator.ps1 -ReplaceWorker` a `Deploy-FoundryAgent.ps1`;
+`Verify-Deployment.ps1` prosel. Zive v Teams overeno: strucna odpoved z Gateway
+(„Mame 2 nove objednavky.“), reakce 👀, oznameni nove objednavky a urgence po
+3 minutach pres Work IQ se skutecnymi zminkami @Kuryr1 a @Kuryr2. Prevzeti
+rozvozu kuryrem, dokonceni a schvaleni/zamitnuti zmeny preferenci nebyly na prani
+uzivatele zive testovany; pokryvaji je jednotkove testy.
 
 Pri nasazeni 1. 12. byl Worker se souhlasem uzivatele vymenen a stary Sandbox
 zustal zastaveny. Jeho stav v pameti, vcetne prirazeni a cekajicich schvaleni,
@@ -80,12 +111,12 @@ do Log Analytics neni nakonfigurovan; logging Sandboxu se nastavuje zvlast.
 
 Worker prednostne vybira posledni textovou zpravu asistenta a instrukce agenta
 vyzaduji odpoved v 1–2 kratkych vetach. Pokud posledni textovou zpravu nenajde,
-pouzije `GetOutputText()`, ktery muze obsahovat i dalsi text. U neprazdne prijate
-zpravy se dostupnou identitou a cestou ke zprave Worker zkusi pridat reakci 👀
-pres Graph `setReaction`. Jde o reakci, nikoli Teams potvrzeni precteni; selhani
-reakce se zaloguje a zpracovani odpovedi pokracuje. Odpoved „Ahoj, co umis?“
-byla v Teams overena pred poslednim nasazenim. Pred vymenou Workeru pro kalendar
-byla v Teams 27. 11. overena strucna odpoved „Mame 1 novou objednavku.“ i reakce 👀.
+pouzije `GetOutputText()`, ktery muze obsahovat i dalsi text. Reakci 👀 pridava
+od 3. 12. Gateway pres Bot Connector hned po prijeti zpravy, jeste pred
+zpracovanim (drive Worker pres Graph `setReaction`). Jde o reakci, nikoli Teams
+potvrzeni precteni; selhani reakce se zaloguje jako varovani a zpracovani
+pokracuje. 3. 12. byla v Teams overena strucna odpoved „Mame 2 nove objednavky.“
+i reakce 👀.
 
 `aca sandbox apply` nepodporuje `-o none`, skript pouziva `-o json`.
 
@@ -149,11 +180,11 @@ ktera zabranila vytvareni novych connections a skillu; samotny
 
 | Volajici | Pouziti |
 |---|---|
-| Gateway UAMI | Pristup k ACR a app role `PizzaKoordinator.Tool`; tokenem se autentizuje k Workeru pres Private Link. Gateway nema Worker UAMI ani credentials blueprintu. |
-| Worker UAMI | Pristup k ACR a role `Foundry User`; federovany credential umoznuje jednat pres Agent 365 blueprint. |
-| Agent 365 Identity / User | Delegovane volani Graph a odesilani Teams odpovedi pres Messaging Bot API. |
+| Gateway UAMI | Pristup k ACR a app role `PizzaKoordinator.Tool`; tokenem se autentizuje k Workeru pres Private Link. Federovany credential `pizzakoordinator-gateway` na blueprintu slouzi jen k odpovedim, reakci 👀 a typing v Teams konverzaci (Bot Connector). Gateway nema Worker UAMI, Foundry ani Graph. |
+| Worker UAMI | Pristup k ACR a role `Foundry User`; federovany credential `pizzakoordinator-container-app` umoznuje jednat pres Agent 365 blueprint. |
+| Agent 365 Identity / User | Odpoved v konverzaci (Gateway, Messaging Bot API); delegovane volani Graph (kalendar, e-mail) a Work IQ Teams MCP (prispevky do kanalu se zminkami) z Workeru. |
 | Foundry Agent Identity | Connection `pizzakoordinator-orders-mcp` typu `RemoteTool` s `AgenticIdentityToken` vola primo Orders MCP `/mcp`; Orders API kontroluje tenant, audience a povolene client ID agenta. Jde o jinou identitu nez Agent 365 Identity. |
-| Managed identity Foundry projektu | OpenAPI connection `pizzakoordinator-openapi` s `ProjectManagedIdentity` vola Gateway `/v1`; Gateway overuje tenant a client ID projektu. |
+| Managed identity Foundry projektu | OpenAPI connection `pizzakoordinator-openapi` a MCP connection `pizzakoordinator-workiq-teams` (typ `RemoteTool`) s `ProjectManagedIdentity` volaji Gateway `/v1`; Gateway overuje tenant a client ID projektu. |
 
 Registracni skript zajistuje pro blueprint tenantovy souhlas `AllPrincipals`
 s temito delegovanymi scopy a zachovava i pripadne dalsi existujici scopy:
@@ -161,48 +192,59 @@ s temito delegovanymi scopy a zachovava i pripadne dalsi existujici scopy:
 | Prostredek | Scopy zajistovane skriptem |
 |---|---|
 | Messaging Bot API | `AgentData.ReadWrite` |
-| Microsoft Graph | `Calendars.ReadWrite`, `Mail.Send`, `Chat.ReadWrite`, `ChatMessage.Send`, `ChannelMessage.Send` |
+| Microsoft Graph | `Calendars.ReadWrite`, `Mail.Send` |
+| Work IQ Teams (`mcp_TeamsServer`, audience `<WORKIQ_AUDIENCE>` z `ToolingManifest.json`) | `Tools.ListInvoke.All`, navic dedeny agent identitou (`allAllowed`) |
 | Agent 365 Tools | `McpServersMetadata.Read.All` |
 | Power Platform API | `Connectivity.Connections.Read` |
+
+Pokud service principal Work IQ v tenantovi chybi, registracni skript ho vytvori
+(`az ad sp create`). Drivejsi Graph scopy `Chat.ReadWrite`, `ChatMessage.Send`
+a `ChannelMessage.Send` skript uz nepozaduje; existujici granty neodebira.
 
 Pri kontrole 27. 11. obsahoval stavajici Graph grant navic `Mail.ReadWrite`,
 `User.Read.All`, `Sites.Read.All`, `Files.ReadWrite.All` a `ChannelMessage.Read.All`.
 Nejde o seznam minimalnich prav pro tento tok; pred pripadnym odebranim je nutne
 posoudit ostatni pouziti a ziskat souhlas spravce. Tento dokument prava nemeni.
 
-## Komponentove schema: zprava, schuzka a odpoved
+## Komponentove schema: zprava, odpoved, oznameni a schvaleni
 
-[![Komponentove schema toku zpravy, schuzky a odpovedi](komponentove-schema.svg)](komponentove-schema.svg)
+[![Komponentove schema toku zpravy, odpovedi, oznameni a schvaleni](komponentove-schema.svg)](komponentove-schema.svg)
 
 Alternativni textova verze:
 
 ```mermaid
 flowchart LR
-    U["Uzivatel<br/>chat nebo kanal"] -->|"1. zprava"| T["Microsoft Teams<br/>Agent 365"]
+    U["Uzivatel<br/>chat nebo kanal"] -->|"1. @Pizza Koordinator"| T["Microsoft Teams<br/>Agent 365"]
     T -->|"2. /api/messages"| G["Gateway - DMZ<br/>overi Teams token"]
-    G -->|"3. Private Link + UAMI<br/>POST /internal/teams/activities"| I["Worker - TeamsInbox<br/>pametova fronta"]
-    I -.->|"3a. pokus o reakci"| GR["Microsoft Graph<br/>setReaction 👀"]
-    I -->|"4. text a role"| C["Worker - Coordinator"]
-    C <-->|"5 / 7. dotaz a odpoved<br/>Worker UAMI"| F["Foundry Prompt agent<br/>instrukce a skilly"]
-    F <-->|"6. volitelne MCP<br/>Foundry Agent Identity"| O["Orders API /mcp<br/>cteni objednavek"]
-    C -->|"8. vybrany text"| S["Worker - Teams SDK"]
-    S -->|"9. Agent 365 identita<br/>serviceUrl"| B["Messaging Bot API"]
+    G -.->|"3. 👀 hned po prijeti"| B["Bot Connector<br/>Messaging Bot API"]
+    G -->|"4. fronta (100), typing<br/>Private Link + Gateway UAMI<br/>POST /internal/teams/turn"| I["Worker - TeamsInbox"]
+    I -->|"5. text a role"| C["Worker - Coordinator"]
+    C <-->|"6. dotaz a odpoved<br/>Worker UAMI"| F["Foundry Prompt agent<br/>instrukce a skilly"]
+    F <-->|"7. MCP pizza_orders<br/>Foundry Agent Identity"| O["Orders API /mcp<br/>cteni objednavek"]
+    I -->|"8. text odpovedi<br/>@jmeno -> at entity"| G
+    G -->|"9. odpoved jako agentic user"| B
     B --> T2["Teams<br/>stejny chat nebo kanal"]
-    T2 --> U2["Uzivatel<br/>obdrzi odpoved"]
-    F <-->|"6a. scheduleMeeting / OpenAPI<br/>managed identity projektu"| G2["Gateway /v1<br/>stejna DMZ sluzba"]
-    G2 <-->|"Private Link + Gateway UAMI"| W["Worker /v1<br/>schuzky a koordinacni operace"]
+    OW["Worker - OrderWatcher<br/>poll ?status=New, urgence 3 min"] -->|"A. nova objednavka / urgence"| C
+    F <-->|"B. OpenAPI + MCP workiq_teams<br/>managed identity projektu"| G2["Gateway /v1"]
+    G2 <-->|"Private Link + Gateway UAMI"| W["Worker /v1<br/>rozvozy, schuzky, navrh preferenci,<br/>workiq/teams"]
+    W -->|"C. SendMessageToChannel + mentions<br/>Agent 365 User token"| WQ["Work IQ Teams MCP"]
+    WQ -->|"@Kuryr1 @Kuryr2 / @JJ Admin"| TC["Teams kanal"]
     W <-->|"stav objednavek"| OR["Orders API REST"]
-    W <-->|"POST /me/events; 201 + ID<br/>Agent 365 User token"| GE["Microsoft Graph<br/>kalendar"]
-    GE -->|"vytvoreni udalosti"| CAL["Exchange kalendar<br/>PizzaKoordinator"]
-    CAL -->|"pozvanky"| P["Ucastnici<br/>jejich schranky"]
+    W -->|"D. /me/events, /me/sendMail<br/>Agent 365 User token"| GE["Microsoft Graph<br/>kalendar a e-mail"]
+    I -->|"E. schvaluji / zamitam ID<br/>jen admin, bez modelu"| SK["Foundry skill<br/>nova verze + nova verze agenta<br/>+ nova konverzace"]
 ```
 
-Gateway odpovi na predani `202` uz po vlozeni do fronty; to neni potvrzeni
-zpracovani ani doruceni odpovedi. Pri plne fronte Worker vraci `503`. Reakce
-je pouze pokus; pri chybejicich udajich o zprave se neposila. Schvaleni nebo
-zamitnuti preference zpracovava Worker po kontrole admina primo, bez modelu.
-Po potvrzeni schuzky se vysledek Graph vraci pres Worker a Gateway do Foundry;
-odpoved i reakce odchazeji z Workeru primo, nikoli zpet pres Gateway.
+Gateway potvrdi Teams prijeti hned po vlozeni zpravy do fronty a pokusu o 👀;
+to neni potvrzeni zpracovani ani doruceni odpovedi. Pri plne fronte (100) Gateway
+zpravu odmitne chybou a do fronty ji nezaradi.
+Frontu zpracovava jeden cteci proces postupne; v osobnim a skupinovem chatu po dobu
+zpracovani kazdych 4 s posila typing. Worker vraci text odpovedi (nebo `204`),
+Gateway ho odesle do stejne konverzace; pri chybe posle omluvu „Omlouvam se, zpravu
+se ted nepodarilo zpracovat…“. Reakce 👀 je pouze pokus. Schvaleni nebo zamitnuti
+preference zpracovava Worker po kontrole admina primo, bez modelu. Proaktivni
+zpravy (A, C) jdou vzdy pres Work IQ, nikoli pres Gateway: agent pouzije nastroj
+`workiq_teams`, a kdyz ho nepouzije, Worker jeho text odesle pres Work IQ sam.
+Vysledek schuzky (D) se vraci pres Worker a Gateway `/v1` do Foundry.
 
 ## Nasazeni do existujiciho prostredi
 
@@ -246,8 +288,9 @@ az account set --subscription $env:AZURE_SUBSCRIPTION_ID
 Overte, ze vybrana subscription patri uvedenemu tenantovi. Pro existujici
 Teams sablonu pouzijte jeji puvodni app ID; nove GUID zvolte pouze pro novou
 sablonu. Lze take predat `-SubscriptionId`, `-TenantId` a `-TeamsAppId`
-primo. `a365.config.json` nema tenant natvrdo: registracni skript ho predava
-CLI explicitne. Vsechna ID v prikladu musi byt platna neprazdna GUID.
+primo. `a365.config.json` je v repozitari bez tenantu: registracni skript ho
+pro beh `a365` docasne doplni a na konci (i pri chybe) vrati puvodni obsah.
+Vsechna ID v prikladu musi byt platna neprazdna GUID.
 Samostatne spoustene nasazovaci a overovaci skripty vyzaduji prislusne
 parametry nebo stejne promenne prostredi.
 
@@ -267,8 +310,11 @@ Orchestrator provede tyto kroky:
 2. Spusti `Deploy-PizzaKoordinator.ps1 -PrepareOnly` pro tool API a obe identity
    (Worker: AcrPull + Foundry User; Gateway: AcrPull + app role `PizzaKoordinator.Tool`).
 3. Spusti `Register-PizzaKoordinator.ps1`: Agent 365 blueprint, Teams messaging
-   endpoint `/api/messages` (Gateway), federaci jen Worker UAMI, consent a potrebne granty.
-   ID service principal objektu pro Graph, Messaging Bot API, Agent 365 Tools a Power Platform
+   endpoint `/api/messages` (Gateway), federaci Worker UAMI (`pizzakoordinator-container-app`)
+   i Gateway UAMI (`pizzakoordinator-gateway`), consent a potrebne granty. Pro Work IQ
+   Teams z `ToolingManifest.json` pripadne vytvori service principal, nastavi dedeni
+   scopu na agent identitu a tenantovy grant `Tools.ListInvoke.All`.
+   ID service principal objektu pro Graph, Messaging Bot API, Work IQ, Agent 365 Tools a Power Platform
    vyhleda podle jejich aplikacnich ID v cilovem tenantovi. Vygeneruje ZIP
    `.local\pizzakoordinator-agent-template-1.0.0.zip` s predanym Teams app ID.
 4. Sestavi image `pizzakoordinator-worker` a `pizzakoordinator-gateway` (nebo pouzije
@@ -280,10 +326,14 @@ Orchestrator provede tyto kroky:
    pokracovat, pokud je aktivni vice revizi nebo uz soucasne bezi Sandbox Worker. Z manifestu
    `.local\worker-sandbox.json` pak spusti jeden Worker s vypnutym auto-suspend i auto-delete
    a deny-by-default egressem. Nasledne nasadi Gateway s URL portu vracenou sluzbou a
-   blueprintem bez credentials. Nakonec nasadi Foundry agenta, OpenAPI connection
-   na Gateway a agentic-identity MCP connection k Orders pres `Deploy-FoundryAgent.ps1`.
-   Skript vytvori jen chybejici skilly; u existujicich pouzije jejich defaultni
-   verze a zmeny souboru skillu v repozitari sam nezverejni.
+   blueprintem s credentialem federovanym z Gateway UAMI (jen pro odpovedi do Teams).
+   Nakonec nasadi Foundry agenta, OpenAPI connection na Gateway, MCP connection
+   `pizzakoordinator-workiq-teams` na Worker `/v1/workiq/teams` (pres Gateway) a
+   agentic-identity MCP connection k Orders pres `Deploy-FoundryAgent.ps1`.
+   Skript vytvori chybejici skilly. U `delivery-coordination` a
+   `preference-change-approval` porovna zivy `SKILL.md` s repozitarem a pri rozdilu
+   publikuje novou vychozi verzi. `courier-preferences` neprepisuje: jeho obsah
+   vlastni schvalovaci tok admina a pouzije se aktualni vychozi verze.
 5. Overi nasazeni pres `Verify-Deployment.ps1`; toto overeni vola Foundry agenta
    a muze spotrebovat modelove tokeny.
 
@@ -295,7 +345,8 @@ Prechod z jednodilneho bridge: Gateway zachovava nazev `ca-pizzakoordinator`, ta
 messaging endpoint ani URL OpenAPI nastroju nemeni. Stara revize se deaktivuje pred startem
 Workera, takze nedochazi k soubehu dvou polleru; nove objednavky behem kratkeho prechodu
 zustanou ve stavu `New`. Skript aplikaci prepne na Gateway UAMI (vcetne pristupu do ACR),
-nahradi vsechny env promenne (odstrani credentials blueprintu) a odebere z ni Worker UAMI.
+nahradi vsechny env promenne (credential blueprintu nove federuje z Gateway UAMI)
+a odebere z ni Worker UAMI.
 Pri chybe Sandbox nasazeni se Worker zastavi pred opetovnou aktivaci stare revize. Pri chybe
 prepnuti Gateway nebo nasledneho overeni se nejprve zastavi novy Worker, vrati se Worker UAMI
 a jeho ACR pristup a az potom se obnovi puvodni revize. Pokud nelze Worker bezpecne zastavit,
@@ -312,10 +363,12 @@ pristupem a schvalenym Private Endpointem. JWT validuje C# Worker (tenant, audie
 `azp` Gateway). Portalove Entra prihlaseni na portu nepouzivame, protoze proxy odstranuje
 prihlasovaci token pred predanim aplikaci. Neexistuje fallback na verejny port.
 
-Gateway nema Sandbox Data Owner, pristup k exec API ani identitu Workera. Spravu dela
+Gateway nema Sandbox Data Owner, pristup k exec API ani identitu Workera. S blueprintem
+se federuje vlastni Gateway UAMI (FIC `pizzakoordinator-gateway`) a pouziva ho jen pro
+odpovedi, typing a 👀 v Teams; Graph ani Work IQ Gateway nevola. Spravu dela
 nasazovaci identita; SandboxGroup obsahuje pouze Worker UAMI. `AZURE_CLIENT_ID` a
-`SignedAssertionFromManagedIdentity` zustavaji nastavene na stavajici Worker identitu,
-takze federace blueprintu se pri zmene hostingu nemeni.
+`SignedAssertionFromManagedIdentity` Workera zustavaji nastavene na stavajici Worker
+identitu, takze jeho federace blueprintu se pri zmene hostingu nemeni.
 
 Vazba SandboxGroup na Express environment je nevratna. Skript odmitne existujici
 skupinu navazanou jinam a nikdy ji automaticky nepresouva.
@@ -351,7 +404,8 @@ Nesmazavat ani neprepisovat `.local\agent365\instance.pizzakoordinator.json` neb
 
 Overeni Gateway, neautorizovaneho pristupu k tool API a DMZ hranice
 (jeden aktivni Sandbox, auto-suspend/delete vypnute, Private Endpoint a DNS link;
-Gateway bez credentials blueprintu a bez Worker UAMI; Gateway UAMI ma jen AcrPull):
+Gateway s vlastnim federovanym credentialem blueprintu a bez Worker UAMI; Gateway UAMI
+ma jen AcrPull):
 
 ```powershell
 .\pizza-koordinator\scripts\Verify-Deployment.ps1
@@ -359,12 +413,15 @@ Gateway bez credentials blueprintu a bez Worker UAMI; Gateway UAMI ma jen AcrPul
 
 `/health/ready` Gateway musi uspesne zavolat `/v1/deliveries` Workera se svou managed
 identity. Overeni tak nespoleha pouze na stav `Running`; overuje i cestu pres Private Link
-a aplikacni autentizaci. Skript overi take dedicny Teams messaging grant blueprintu,
-aktivniho Foundry agenta a operaci `scheduleMeeting`. Po modelovem smoke testu
+a aplikacni autentizaci. Skript overi take nastaveni credentialu Gateway
+(`SignedAssertionFromManagedIdentity` s Gateway UAMI), federovane credentialy blueprintu
+pro obe UAMI, dedicny Teams messaging grant, grant a dedeni Work IQ Teams
+(`Tools.ListInvoke.All`), aktivniho Foundry agenta se tremi skilly, nastroj `workiq_teams`
+omezeny na `SendMessageToChannel` a operaci `scheduleMeeting`. Po modelovem smoke testu
 samostatne zavola Responses API a zkontroluje dokoncene volani `listDeliveries`
 i jeho vysledek podle `call_id` a pole `array_response_data`. Zapisuje nektere
 vysledky do `.local` a spotrebovava modelove tokeny; neoveruje vsechny Graph scopy,
-reakci 👀 ani doruceni odpovedi v Teams nebo pozvanky. Lokalni testy (bez Azure):
+reakci 👀, doruceni odpovedi ani prispevku pres Work IQ v Teams, ani pozvanky. Lokalni testy (bez Azure):
 
 ```powershell
 dotnet test .\pizza-koordinator\PizzaKoordinator.slnx
@@ -375,7 +432,9 @@ dotnet test .\pizza-koordinator\PizzaKoordinator.slnx
 
 ### Diagnostika Teams
 
-Gateway log ukaze prijem a predani aktivity, nikoli vysledek zpracovani ve Workeru:
+Gateway log ukaze prijem zpravy, selhani reakce 👀 (`Seen reaction failed`),
+selhani zpracovani ve Workeru (`Worker turn failed`) a selhani odeslani odpovedi
+(`Teams reply failed`). Varovani MSAL `TokenAcquisition` pri startu je neskodne:
 
 ```powershell
 $subscriptionId = az account show --query id -o tsv
@@ -395,11 +454,10 @@ aca sandbox egress decisions --subscription $subscriptionId `
 ```
 
 Povoleny egress nedokazuje uspesny HTTP pozadavek ani doruceni. Worker nema
-nakonfigurovany export aplikacnich logu; chybne reakce nebo zpracovani proto
-nemusi byt v Log Analytics viditelne. U kanalu navic reakce vyzaduje udaje
-`channelData.team.aadGroupId`, `channelData.channel.id` a ID zpravy; pokud
-chybi, Worker se o ni nepokusi. Logy mohou obsahovat identifikatory konverzaci
-a dalsi citliva data.
+nakonfigurovany export aplikacnich logu; chyby Work IQ prispevku nebo zpracovani
+proto nemusi byt v Log Analytics viditelne. Proaktivni prispevky vyzaduji navazany
+kanal (team a channel ID z prvni zpravy v kanalu); bez nej je Worker neodesle.
+Logy mohou obsahovat identifikatory konverzaci a dalsi citliva data.
 
 `Update-BridgeImage.ps1` meni pouze image Gateway a vyzaduje digest ze stejneho ACR
 repository. Sandbox Worker se pres `az containerapp update` neaktualizuje:
@@ -442,21 +500,24 @@ Sandboxy a nepouzite disk images odstranuje spravce az po rozhodnuti o obnove.
 - Orders API se dotazuje kazdych 30 sekund. Kuryrum se po 3 minutach bez reakce
   posle urgence; nejvyse pet urgenci.
 - Stav koordinace je v pameti Workeru a bezi prave jeden aktivni Sandbox (Gateway
-  je bezstavova, 1–3 repliky). Po restartu nebo vymene Workeru je potreba znovu navazat kanal
+  ma 1–3 repliky a drzi jen frontu nezpracovanych zprav). Po restartu nebo vymene
+  Workeru je potreba znovu navazat kanal
   zpravou `@Pizza Koordinator ahoj`. Pred navazanim kanalu se muze jako docasny
   cil oznameni pouzit prvni osobni chat; skutecny kanal ho pozdeji nahradi.
-- Prijate zpravy jsou pouze v pametove fronte o kapacite 100. `202` nepotvrzuje
-  dokonceni a pri padu se fronta muze ztratit; chyby po jejim odebrani se pouze
-  loguji. Worker take sdili jedno Foundry conversation ID pro zpravy a autonomni
-  udalosti, nikoli samostatnou historii pro kazdy chat.
+- Prijate zpravy jsou pouze v pametove fronte Gateway o kapacite 100; kazda replika
+  ma vlastni frontu a zpracovava ji postupne. Potvrzeni prijeti Teams neznamena
+  dokonceni a pri restartu repliky se fronta ztrati. Worker zpracovava tahy agenta
+  postupne a sdili jedno Foundry conversation ID pro zpravy a autonomni udalosti,
+  nikoli samostatnou historii pro kazdy chat; po schvaleni zmeny preferenci zacina
+  novou konverzaci.
 - Auto-suspend a auto-delete musi zustat vypnute: odchozi polling objednavek
   neudrzuje Sandbox aktivni a uspany Worker by neposilal urgence. Snapshot nenahrazuje
   databazi ani automaticky restart procesu po padu; sledujte `/health/ready`.
 - Novy Express environment, Private Endpoint a stale bezici Sandbox maji vlastni
   provozni naklady. Stavajici VNet, subnet, ACR, Worker UAMI a Foundry se znovu pouzivaji.
-- Egress povoluje pouze nakonfigurovane Orders/Foundry hosty, `login.microsoftonline.com`,
-  `graph.microsoft.com`, `*.botframework.com` a `smba.trafficmanager.net`. Pred ostrym
-  provozem overte skutecne Teams service URL a egress audit; neotvirejte automaticky vsechny hosty.
+- Egress Workeru povoluje pouze nakonfigurovane Orders/Foundry hosty, `login.microsoftonline.com`,
+  `graph.microsoft.com` a Work IQ `agent365.svc.cloud.microsoft`. Bot Framework hosty
+  Worker nepotrebuje, odpovedi do Teams posila Gateway. Neotvirejte automaticky vsechny hosty.
 - Pro spravu preferenci, rezervaci kalendare a dokonceni rozvozu jsou nutne skutecne
   UPN/object ID kuryrskych uctu a overeni prav k jejich Teams a kalendarum.
 - Zmena preference se projevi az po schvaleni adminem; schvaleni overuje kod

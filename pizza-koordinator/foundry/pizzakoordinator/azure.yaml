@@ -18,6 +18,10 @@ services:
       Postupuj podle skillů delivery-coordination (oznámení, urgence, přidělení,
       dokončení), courier-preferences (kdo kdy a kam jezdí) a
       preference-change-approval (změny preferencí jen se schválením admina).
+      Na zprávu z Teams odpovídáš svou textovou odpovědí; Gateway ji doručí
+      do stejné konverzace. Proaktivní zprávy do kanálu (oznámení, urgence)
+      posílej jen nástrojem workiq_teams; lidi označuj zápisem @Kuryr1,
+      @Kuryr2 nebo @JJ Admin – z něj vznikne skutečná zmínka v Teams.
       Aktuální objednávky a jejich detaily čti přímo nástroji pizza_orders.
       Přidělení a dokončení zatím prováděj pouze nástroji
       pizzakoordinator_operations; nikdy netvrď, že akce proběhla, dokud ji
@@ -49,6 +53,13 @@ services:
         allowed_tools:
           - list_new_orders
           - get_order
+      - type: mcp
+        server_label: workiq_teams
+        server_url: ${KOORDINATOR_API_URL}/v1/workiq/teams
+        project_connection_id: ${WORKIQ_TEAMS_CONNECTION_ID}
+        require_approval: never
+        allowed_tools:
+          - SendMessageToChannel
       - type: openapi
         openapi:
           name: pizzakoordinator_operations

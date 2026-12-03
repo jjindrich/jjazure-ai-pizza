@@ -91,19 +91,40 @@ try {
         throw "Existing Orders MCP connection '$ordersMcpConnectionName' uses an unexpected audience."
     }
 
-    # Skills are created only when missing; the agent uses each skill's default version
-    # (courier-preferences keeps whatever version the admin approved last).
+    # Work IQ Teams facade on the Worker (via the Gateway /v1 proxy), same caller identity as the OpenAPI tool.
+    $workIqConnectionName = 'pizzakoordinator-workiq-teams'
+    & azd ai connection create $workIqConnectionName --kind remote-tool `
+        --target "$($ApiUrl.AbsoluteUri.TrimEnd('/'))/v1/workiq/teams" --auth-type project-managed-identity `
+        --audience $ApiAudience --project-endpoint $endpoint --force --output json | Out-Null
+    $workIqConnection = & azd ai connection show $workIqConnectionName --project-endpoint $endpoint --output json
+    $workIqConnectionId = (($workIqConnection -join "`n") | ConvertFrom-Json).id
+    if ([string]::IsNullOrWhiteSpace($workIqConnectionId)) { throw 'The Work IQ Teams connection returned no resource ID.' }
+
+    # Missing skills are created. Repo-owned skills get a new default version when the repo copy differs;
+    # courier-preferences is owned by the admin approval flow, so its live default version is kept.
     $versions = @{}
+    $downloadRoot = Join-Path $foundryRoot 'skills-live'
     foreach ($skill in 'courier-preferences', 'delivery-coordination', 'preference-change-approval') {
+        $source = Join-Path $skillRoot $skill
         $PSNativeCommandUseErrorActionPreference = $false
         $existing = & azd ai skill show $skill --project-endpoint $endpoint --output json 2>$null
         $PSNativeCommandUseErrorActionPreference = $true
         if ($LASTEXITCODE -ne 0) {
-            & azd ai skill create $skill --file (Join-Path $skillRoot $skill) --project-endpoint $endpoint --output json | Out-Null
+            & azd ai skill create $skill --file $source --project-endpoint $endpoint --output json | Out-Null
             $existing = & azd ai skill show $skill --project-endpoint $endpoint --output json
+        }
+        elseif ($skill -ne 'courier-preferences') {
+            $live = Join-Path $downloadRoot $skill
+            & azd ai skill download $skill --project-endpoint $endpoint --output-dir $live --force | Out-Null
+            $normalize = { param($path) ((Get-Content $path -Raw) -replace "`r`n", "`n").Trim() }
+            if ((& $normalize (Join-Path $live 'SKILL.md')) -cne (& $normalize (Join-Path $source 'SKILL.md'))) {
+                & azd ai skill update $skill --file $source --project-endpoint $endpoint --output json | Out-Null
+                $existing = & azd ai skill show $skill --project-endpoint $endpoint --output json
+            }
         }
         $info = ($existing -join "`n") | ConvertFrom-Json
         $versions[$skill] = ($info.default_version ?? $info.latest_version).ToString()
+        Write-Host "Skill $skill uses version $($versions[$skill])."
     }
     # azd does not expand environment references in skill versions.
     (Get-Content $sourceManifest -Raw).
@@ -120,6 +141,7 @@ try {
     & azd env set KOORDINATOR_OPENAPI_CONNECTION_ID $connectionId
     & azd env set ORDERS_MCP_URL $OrdersMcpUrl.AbsoluteUri.TrimEnd('/')
     & azd env set ORDERS_MCP_CONNECTION_ID $ordersMcpConnectionId
+    & azd env set WORKIQ_TEAMS_CONNECTION_ID $workIqConnectionId
     & azd env set COURIER_PREFERENCES_SKILL_VERSION $versions['courier-preferences']
     & azd env set DELIVERY_COORDINATION_SKILL_VERSION $versions['delivery-coordination']
     & azd env set PREFERENCE_CHANGE_APPROVAL_SKILL_VERSION $versions['preference-change-approval']

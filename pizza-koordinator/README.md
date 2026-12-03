@@ -8,34 +8,39 @@ Vychází z ukázky [`mvp-pizzaops`](../mvp-pizzaops), kterou nemění.
 ## Jak to funguje
 
 ```
-                 veřejně (DMZ)                          │  privátně (ACA Sandboxes)
-Teams kanál ──Agent 365──►┐                             │
-                          ├─► Gateway ca-pizzakoordinator ──JWT + Private Link──► Worker v sbg-pizzakoordinator
-Foundry agent ─OpenAPI /v1┘   jen ověří volajícího        │                     OrderWatcher, koordinace, skills,
-     │                        a přepošle, bez credentials │                     Graph (kalendář/mail), odpovědi do Teams
-     │                        agenta a bez Foundry/Graph  │                     Worker ──poll ?status=New──► Orders API
-     └──Agent Identity──► Orders API /mcp (read-only)
-     skills: courier-preferences | delivery-coordination | preference-change-approval
+                     veřejně (DMZ)                       │  privátně (ACA Sandboxes)
+Teams ─Agent 365─► Gateway ca-pizzakoordinator ─JWT + Private Link─► Worker v sbg-pizzakoordinator
+  ▲                👀, fronta (100), typing   POST /internal/teams/turn  Coordinator, OrderWatcher
+  └─ odpověď (Bot Connector, agentic user) ◄──── text odpovědi ◄───┘   Graph: kalendář, e-mail
+Foundry agent ─/v1: OpenAPI + MCP workiq_teams─► Gateway ──────────► Worker /v1
+     │                                                              Worker ─poll ?status=New─► Orders API
+     └─Agent Identity─► Orders API /mcp (read-only)                  Worker ─Agent 365 User─► Work IQ Teams MCP
+     skills: courier-preferences | delivery-coordination |                (příspěvky do kanálu, @zmínky)
+             preference-change-approval
 ```
 
-Gateway je jediná veřejná komponenta (DMZ): ověří token Teams/Agent 365 i Foundry, propustí jen
-zprávy (`message`) a `/v1` nástroje a předá je Workeru se svou managed identity. Nemá credentials
-blueprintu, přístup k Foundry, Graphu ani business logiku; když jsou credentials nastavené,
-odmítne start. Worker běží v **Azure Container Apps Sandbox**, ne v běžné Container App
+Gateway je jediná veřejná komponenta (DMZ): ověří token Teams/Agent 365 i Foundry a propustí jen
+zprávy (`message`) a `/v1` nástroje. Přijatou zprávu hned označí reakcí 👀, zařadí ji do fronty
+(max. 100) a v pozadí ji předá Workeru (`POST /internal/teams/turn`) se svou managed identity;
+v osobním a skupinovém chatu mezitím posílá indikátor psaní. Text odpovědi, který Worker vrátí,
+odešle **Gateway** do stejné konverzace jako agentic user přes Bot Connector. K tomu má vlastní
+federovaný credential blueprintu (`pizzakoordinator-gateway`, bez secretu); přístup k Foundry,
+Graphu ani business logiku nemá. Worker běží v **Azure Container Apps Sandbox**, ne v běžné Container App
 ani v Dynamic Session. Jeho port 8080 je dostupný přes Private Endpoint a přijme pouze
 token Gateway identity. SandboxGroup je připojena k samostatnému **Express environmentu**
 s vypnutým veřejným přístupem; veřejné prostředí Gateway se nemění.
 
 | Komponenta | Ingress | Identita | Oprávnění |
 |---|---|---|---|
-| Gateway `ca-pizzakoordinator` | veřejný | `id-pizzakoordinator-gateway` | AcrPull, app role `PizzaKoordinator.Tool` (volání Workeru). Teams token ověřuje proti blueprint ClientId bez credentials, Foundry token podle `azp` projektu. |
-| Worker v `sbg-pizzakoordinator` | Private Link, pouze port 8080 | `id-pizzakoordinator` připojená k SandboxGroup | AcrPull, Foundry User, federace s blueprintem (odpovědi do Teams, Graph). Volajícího ověřuje podle `azp` = Gateway MI. |
-| Foundry agent | — | MI projektu / Agent Identity | MI projektu volá Gateway `/v1`, Agent Identity volá přímo Orders `/mcp`. |
+| Gateway `ca-pizzakoordinator` | veřejný | `id-pizzakoordinator-gateway` | AcrPull, app role `PizzaKoordinator.Tool` (volání Workeru), federace s blueprintem jen pro odpovědi, 👀 a typing v Teams. Teams token ověřuje proti blueprint ClientId, Foundry token podle `azp` projektu. |
+| Worker v `sbg-pizzakoordinator` | Private Link, pouze port 8080 | `id-pizzakoordinator` připojená k SandboxGroup | AcrPull, Foundry User, federace s blueprintem: token Agent 365 User pro Graph (kalendář, e-mail) a Work IQ Teams (příspěvky do kanálu). Volajícího ověřuje podle `azp` = Gateway MI. |
+| Foundry agent | — | MI projektu / Agent Identity | MI projektu volá Gateway `/v1` (OpenAPI nástroje i MCP `workiq_teams`), Agent Identity volá přímo Orders `/mcp`. |
 
 Sandbox má vlastní disk image importovaný z C# image v ACR. Běží právě jeden Worker;
 automatické uspávání a mazání jsou vypnuté, protože odchozí polling se nepočítá jako
 aktivita zabraňující uspání. Egress je standardně zakázaný, s allowlistem Orders,
-Foundry, Entra, Graph a potřebných Bot Framework/Teams adres.
+Foundry, Entra, Graph a Work IQ (`agent365.svc.cloud.microsoft`). Bot Framework Worker
+nevolá – do konverzace odpovídá Gateway.
 
 Gateway nemá oprávnění vytvářet, zastavovat ani spravovat Sandbox nebo v něm spouštět
 příkazy. To dělají nasazovací skripty pod identitou správce. SandboxGroup je vyhrazená
@@ -48,16 +53,23 @@ Worker také dál sleduje vznik objednávek. Stávající REST API se tímto kro
 
 | Požadavek | Kde je to řešené |
 |---|---|
-| Nová objednávka → zpráva do kanálu a výzva kurýrům | Worker `OrderWatcher` (polling) → agent (`delivery-coordination`) → proaktivní zpráva do kanálu |
-| Urgence po 3 minutách ticha | `CoordinatorState.TakeDueForUrge` (každá zpráva kurýra časovač resetuje, max 5 urgencí) |
+| Nová objednávka → zpráva do kanálu a výzva kurýrům | Worker `OrderWatcher` (polling) → agent (`delivery-coordination`) → nástroj `workiq_teams` (`SendMessageToChannel`) se skutečnými @zmínkami kurýrů. Když agent nástroj nepoužije, pošle Worker jeho text přes Work IQ sám. |
+| Urgence po 3 minutách ticha | `CoordinatorState.TakeDueForUrge` → stejná cesta přes Work IQ s @zmínkami (každá zpráva kurýra časovač resetuje, max 5 urgencí) |
+| Odpověď na zprávu v chatu/kanálu | Worker vrátí text Gateway, která ho odešle do stejné konverzace; `@Kuryr1`, `@Kuryr2` a `@JJ Admin` se převedou na skutečné Teams zmínky |
 | Přidělení → pozvánka do kalendáře + e-mail adminovi | tool `assignDelivery`: Graph `/me/events` (místo = adresa zákazníka) a `/me/sendMail` na `jjadmin@jjazdev.org` |
 | Samostatná schůzka v kalendáři | tool `scheduleMeeting`: po potvrzení údajů vytvoří událost s účastníky přes Graph `/me/events` pod účtem agenta |
 | „Doručeno“ → objednávka hotová | tool `completeDelivery`: posune objednávku v Orders API až do `Completed` |
 | Preference kurýrů | skill [`courier-preferences`](foundry-skills/courier-preferences/SKILL.md) (zkušební data) |
-| Změna preference se schválením admina | tool `proposePreferenceChange` → diff do kanálu i e-mailem → admin napíše `@Pizza Koordinator schvaluji <ID>` / `zamitam <ID>` → Worker vytvoří novou verzi skillu a novou verzi agenta |
+| Změna preference se schválením admina | tool `proposePreferenceChange` → diff do kanálu se zmínkou `@JJ Admin` (Work IQ) a e-mailem adminovi → admin napíše `@Pizza Koordinator schvaluji <ID>` / `zamitam <ID>` → Worker vytvoří novou verzi skillu, novou verzi agenta a novou konverzaci |
 
 Schválení/zamítnutí vyhodnocuje Worker deterministicky (ne LLM) a přijme ho jen od
-uživatele s `AdminAadObjectId`. Dokud admin nerozhodne, skill se nemění.
+uživatele s `AdminAadObjectId`. Dokud admin nerozhodne, skill se nemění. Pokud návrh
+nejde doručit do Teams ani e-mailem, Worker ho nezaeviduje (HTTP 502). Po schválení
+Worker zahodí dosavadní Foundry konverzaci, aby agent v další odpovědi četl nový skill,
+a ne starou verzi z historie. `Deploy-FoundryAgent.ps1` publikuje změněné skilly
+z repozitáře jako nové verze, ale `courier-preferences` nepřepisuje – tu vlastní
+schvalovací tok.
+
 Agent je instruován požádat před vytvořením schůzky o potvrzení; toto potvrzení
 zatím vynucuje konverzační instrukce, nikoli samostatný autorizační mechanismus.
 Po potvrzení vede cesta přes Foundry `scheduleMeeting`, Gateway a Worker k Graph
@@ -112,14 +124,16 @@ Workera se skutečnou identitou Gateway a ověří tak i síťovou cestu.
 ## Omezení
 
 - Stav (sledované objednávky, přidělení, čekající žádosti o změnu) je v paměti Workeru → Worker
-  běží v právě jednom aktivním Sandboxu (Gateway je bezstavová). Po restartu Worker znovu oznámí objednávky
+  běží v právě jednom aktivním Sandboxu (Gateway drží jen frontu nezpracovaných zpráv). Po restartu Worker znovu oznámí objednávky
   ve stavu `New` a čekající žádosti o změnu preferencí je nutné podat znovu; kanál se naváže první zprávou.
 - Nový image nebo konfigurace vyžaduje `-ReplaceWorker`. Skript nejprve zastaví starý
   Sandbox a ponechá ho pro ruční obnovu; stav se do nového Workera nepřenáší. Ruční
   Memory snapshot není náhradou databáze ani automatické obnovy procesu po pádu.
 - Private Endpoint, Express environment a stále běžící Sandbox přidávají provozní náklady.
 - Agentic user v kanálu reaguje jen na zprávy, kde je @zmíněn – kurýři musí psát `@Pizza Koordinator`.
-- Kurýři jsou v oznámeních uvedeni jménem, ne skutečnou Teams @zmínkou.
+- Proaktivní zprávy přes Work IQ potřebují navázaný kanál (team a channel ID z první zprávy
+  v kanálu). Bez něj Worker oznámení nepošle a zaloguje chybu.
+- Fronta Gateway je v paměti každé repliky; při restartu repliky se nezpracované zprávy ztratí.
 - Vytvoření nové verze agenta po schválení používá preview REST API (`/agents/{name}/versions`);
   pokud selže, nová verze skillu je už výchozí a stačí znovu spustit `Deploy-FoundryAgent.ps1`
   (ten si vezme aktuální výchozí verzi `courier-preferences`).

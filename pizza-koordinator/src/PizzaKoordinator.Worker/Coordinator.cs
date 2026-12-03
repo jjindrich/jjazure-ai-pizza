@@ -5,7 +5,6 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Microsoft.Teams.Apps;
 using Microsoft.Teams.Core.Schema;
 using Pizza.Contracts;
 
@@ -27,7 +26,7 @@ public sealed class Coordinator(
     FoundrySkills skills,
     IGraphClient graph,
     OrdersClient orders,
-    TeamsBotApplication teams,
+    WorkIqTeams teams,
     TimeProvider time,
     ILogger<Coordinator> logger)
 {
@@ -49,53 +48,62 @@ public sealed class Coordinator(
             Get(root, "channelData", "tenant", "id") ?? "",
             Get(root, "conversation", "id") ?? throw new InvalidDataException("Teams activity has no conversation."),
             Get(root, "serviceUrl") ?? throw new InvalidDataException("Teams activity has no serviceUrl."),
-            JsonSerializer.Serialize(identity));
+            JsonSerializer.Serialize(identity),
+            Get(root, "channelData", "team", "aadGroupId"),
+            Get(root, "channelData", "channel", "id"));
         if (string.Equals(channelId, "msteams", StringComparison.OrdinalIgnoreCase) &&
             (string.Equals(type, "channel", StringComparison.OrdinalIgnoreCase) || state.Channel is null))
             state.Channel = reply;
+        if (Get(root, "from", "aadObjectId") is { } aadObjectId && Get(root, "from", "id") is { } teamsUserId)
+            state.TeamsUserIds[aadObjectId] = teamsUserId;
         return new Inbound(new Sender(Get(root, "from", "aadObjectId"), Get(root, "from", "name"), type), Get(root, "type"), Get(root, "text"), reply);
     }
 
-    public async Task<string> AskAsync(string prompt, CancellationToken ct)
+    public Task<string> AskAsync(string prompt, CancellationToken ct) => TurnAsync(prompt, push: false, ct);
+
+    /// <summary>
+    /// One agent turn. For proactive turns the agent posts with its workiq_teams tool; if it did not,
+    /// its final text is posted through Work IQ instead so an announcement or urge is never lost.
+    /// </summary>
+    private async Task<string> TurnAsync(string prompt, bool push, CancellationToken ct)
     {
         await _turn.WaitAsync(ct);
         try
         {
+            var posts = state.ChannelPosts;
             var (conversationId, text) = await agent.SendAsync(state.ConversationId, $"Aktualni cas: {Now} ({options.TimeZone})\n{prompt}", ct);
             state.ConversationId = conversationId;
+            if (push && state.ChannelPosts == posts && !string.IsNullOrWhiteSpace(text))
+            {
+                logger.LogInformation("Agent did not post via workiq_teams; posting its answer through Work IQ");
+                await teams.PostAsync(text, ct);
+            }
             return text;
         }
         finally { _turn.Release(); }
     }
 
-    public async Task PostAsync(string text, CancellationToken ct)
-    {
-        var channel = state.Channel ?? throw new InvalidOperationException("PizzaKoordinator is not bound to a Teams channel yet.");
-        await ReplyAsync(channel with { ConversationId = channel.ConversationId.Split(";messageid=")[0] }, text, ct);
-    }
-
-    /// <summary>Sends to the exact conversation; an inbound channel id keeps its ";messageid=" thread.</summary>
-    public async Task ReplyAsync(ChannelIdentity conversation, string text, CancellationToken ct) =>
-        await teams.SendAsync(conversation.ConversationId, text, new Uri(conversation.ServiceUrl),
-            JsonSerializer.Deserialize<AgenticIdentity>(conversation.AgenticIdentity)!, ct);
+    private string CourierMentions => string.Join(" ", options.Couriers.Select(c => "@" + c.Name));
 
     public async Task AnnounceAsync(PizzaOrder order, CancellationToken ct) =>
-        await PostAsync(await AskAsync($"""
+        await TurnAsync($"""
             NOVA_OBJEDNAVKA
             {Describe(order)}
-            Napis zpravu do kanalu, ktera kuryry vyzve ke koordinaci rozvozu a doporuc vhodneho kuryra podle preferenci.
-            """, ct), ct);
+            Oznam objednavku do Teams kanalu nastrojem workiq_teams: oznac kuryry {CourierMentions}, vyzvi je ke koordinaci rozvozu a doporuc vhodneho kuryra podle preferenci.
+            Jako odpoved vrat presne text, ktery jsi do kanalu odeslal.
+            """, push: true, ct);
 
     public async Task UrgeAsync(TrackedOrder tracked, CancellationToken ct)
     {
         var order = await orders.GetAsync(tracked.OrderId, ct);
         if (order is null or { Status: OrderStatus.Completed }) { state.Forget(tracked.OrderId); return; }
-        await PostAsync(await AskAsync($"""
+        await TurnAsync($"""
             URGENCE c. {tracked.Urges}
             Na objednavku nikdo z kuryru nereagoval {options.UrgeAfterMinutes} minuty.
             {Describe(order)}
-            Napis kratkou urgenci kuryrum do kanalu.
-            """, ct), ct);
+            Posli kratkou urgenci do Teams kanalu nastrojem workiq_teams a oznac kuryry {CourierMentions}.
+            Jako odpoved vrat presne text, ktery jsi do kanalu odeslal.
+            """, push: true, ct);
     }
 
     public async Task<IResult> AssignAsync(AssignRequest request, CancellationToken ct)
@@ -255,17 +263,31 @@ public sealed class Coordinator(
 
         var change = state.AddChange(courier.Name, request.Summary, request.UpdatedSkillMarkdown, diff);
         var text = $"""
-            Zadost o zmenu preferenci kuryra {courier.Name} (ID {change.Id}): {request.Summary}
+            @{options.AdminName}, kuryr {courier.Name} zada o zmenu preferenci (ID {change.Id}): {request.Summary}
 
-            Navrhovane zmeny skillu {options.PreferencesSkillName}:
+            Navrhovane zmeny skillu {options.PreferencesSkillName} (- puvodni, + nove):
+            ```diff
             {diff}
+            ```
 
-            Admin ({options.AdminEmail}) schvali zpravou "@Pizza Koordinator schvaluji {change.Id}" nebo zamitne "@Pizza Koordinator zamitam {change.Id}".
+            Schvalte zpravou "@Pizza Koordinator schvaluji {change.Id}" nebo zamitnete "@Pizza Koordinator zamitam {change.Id}".
             """;
-        await PostAsync(text, ct);
+        bool posted = false, emailed = false;
+        try { await teams.PostAsync(text, ct); posted = true; }
+        catch (Exception ex) when (!ct.IsCancellationRequested) { logger.LogWarning(ex, "Posting preference change {Id} to Teams failed", change.Id); }
         if (state.Channel is { } channel)
-            await graph.SendMailAsync(channel, options.AdminEmail, $"Pizza Koordinator: schvaleni zmeny preferenci {courier.Name} ({change.Id})", text, ct);
-        return Results.Ok(new { change.Id, status = "ceka na schvaleni adminem", diff });
+            try
+            {
+                await graph.SendMailAsync(channel, options.AdminEmail, $"Pizza Koordinator: schvaleni zmeny preferenci {courier.Name} ({change.Id})", text, ct);
+                emailed = true;
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested) { logger.LogWarning(ex, "Mailing preference change {Id} to the admin failed", change.Id); }
+        if (!posted && !emailed)
+        {
+            state.TryTakeChange(change.Id, out _);
+            return Results.Problem("Navrh se nepodarilo dorucit adminovi do Teams ani e-mailem; zmena nebyla zaevidovana.", statusCode: 502);
+        }
+        return Results.Ok(new { change.Id, status = "ceka na schvaleni adminem", postedToTeams = posted, emailedAdmin = emailed, diff });
     }
 
     /// <summary>Deterministic admin decision; never routed through the LLM.</summary>
@@ -280,6 +302,7 @@ public sealed class Coordinator(
             try
             {
                 var agentVersion = await skills.RollAgentAsync(skillVersion, ct);
+                await ResetConversationAsync(ct);
                 return $"Schvaleno. Skill {options.PreferencesSkillName} v{skillVersion}, agent v{agentVersion}. Nove preference kuryra {change.Courier} plati.";
             }
             catch (Exception ex)
@@ -294,6 +317,14 @@ public sealed class Coordinator(
             logger.LogError(ex, "Publishing preference change {Id} failed", id);
             return $"Publikace zmeny {id} selhala: {ex.Message}. Zadost zustava k vyrizeni.";
         }
+    }
+
+    /// <summary>The next turn starts a new conversation, so it reads the newly published skill rather than the old one in history.</summary>
+    private async Task ResetConversationAsync(CancellationToken ct)
+    {
+        await _turn.WaitAsync(ct);
+        try { state.ConversationId = null; }
+        finally { _turn.Release(); }
     }
 
     public static string Describe(PizzaOrder order)
