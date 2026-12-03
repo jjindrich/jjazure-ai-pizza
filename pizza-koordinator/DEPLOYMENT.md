@@ -76,6 +76,21 @@ zakladal a zmeny z repozitare nikdy nepublikoval, (b) Worker po schvaleni pokrac
 ve stejne Foundry konverzaci, kde agent mel v historii stary obsah skillu, (c) navrh
 adminovi nebyl spolehlive dorucen ani oznacen zminkou.
 
+#### Oprava navrhu zmeny preferenci 3. 12. 2026 vecer
+
+Zadost „zmen preference kuryr1 na rozvoz kazdy den vecer“ skoncila bez navrhu:
+agent zavolal `proposePreferenceChange`, Worker vratil `400` a agent misto chyby
+odpovedel mezikrokem. Agent mel generovat cely novy `SKILL.md`; suchy test ukazal,
+ze si vymysli jinou strukturu skillu i preference druheho kuryra. Oprava:
+
+- `proposePreferenceChange` prijima jen `summary` a menena pole radku kuryra
+  (`days`, `timeWindow`, `locations`, `note`). Worker nacte zivy skill, zmeni jen
+  bunky v radku kuryra a adminovi posle diff.
+- Pri schvaleni Worker upravi aktualni verzi skillu, ne snimek z doby navrhu, takze
+  schvaleni zmen dvou kuryru se navzajem neprepise.
+- O zmenu muze pozadat kuryr pro sebe nebo admin pro kohokoli; schvaluje vzdy admin.
+- Pri chybe nastroje agent odpovi, ze akce selhala, a uvede duvod.
+
 Nasazeno pres `Register-PizzaKoordinator.ps1` (Work IQ grant, FIC Gateway),
 `Deploy-PizzaKoordinator.ps1 -ReplaceWorker` a `Deploy-FoundryAgent.ps1`;
 `Verify-Deployment.ps1` prosel. Zive v Teams overeno: strucna odpoved z Gateway

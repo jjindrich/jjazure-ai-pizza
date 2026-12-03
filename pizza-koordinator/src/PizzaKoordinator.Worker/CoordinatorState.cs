@@ -15,7 +15,7 @@ public sealed class TrackedOrder
     public bool AdminNotified { get; set; }
 }
 
-public sealed record PreferenceChange(string Id, string Courier, string Summary, string NewSkill, string Diff);
+public sealed record PreferenceChange(string Id, string Courier, string Summary, PreferenceRow Row, string Diff);
 
 // Single-replica in-memory state; see README limitations.
 public sealed class CoordinatorState(TimeProvider time)
@@ -140,9 +140,9 @@ public sealed class CoordinatorState(TimeProvider time)
             if (_orders.TryGetValue(orderId, out var order)) order.Courier = null;
     }
 
-    public PreferenceChange AddChange(string courier, string summary, string newSkill, string diff)
+    public PreferenceChange AddChange(string courier, string summary, PreferenceRow row, string diff)
     {
-        var change = new PreferenceChange(Guid.NewGuid().ToString("N")[..6], courier, summary, newSkill, diff);
+        var change = new PreferenceChange(Guid.NewGuid().ToString("N")[..6], courier, summary, row, diff);
         lock (_gate) _changes[change.Id] = change;
         return change;
     }

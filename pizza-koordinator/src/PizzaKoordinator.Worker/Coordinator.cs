@@ -16,7 +16,11 @@ public sealed record AssignRequest(Guid OrderId, string Courier, string Delivery
 public sealed record CompleteRequest(Guid OrderId, string Courier);
 public sealed record ScheduleMeetingRequest(string Subject, string Start, int DurationMinutes, string[] Attendees,
     string? Location = null, string? Description = null, bool IsOnline = false);
-public sealed record ProposeRequest(string Courier, string Summary, string UpdatedSkillMarkdown);
+public sealed record ProposeRequest(string Courier, string? Summary = null, string? Days = null, string? TimeWindow = null,
+    string? Locations = null, string? Note = null)
+{
+    public PreferenceRow Row => new(Days, TimeWindow, Locations, Note);
+}
 
 /// <summary>Glue between Teams, the Foundry agent and the deterministic actions the agent may take via tools.</summary>
 public sealed class Coordinator(
@@ -256,14 +260,18 @@ public sealed class Coordinator(
     {
         var courier = options.FindCourier(request.Courier);
         if (courier is null) return Results.BadRequest($"Neznamy kuryr '{request.Courier}'.");
-        if (!request.UpdatedSkillMarkdown.Contains($"name: {options.PreferencesSkillName}"))
-            return Results.BadRequest($"updatedSkillMarkdown musi byt kompletni SKILL.md vcetne front matter 'name: {options.PreferencesSkillName}'.");
-        var diff = TextDiff.Lines(await skills.GetSkillMarkdownAsync(ct), request.UpdatedSkillMarkdown);
-        if (diff.Length == 0) return Results.BadRequest("Navrh neobsahuje zadnou zmenu.");
+        if (request.Row.IsEmpty) return Results.BadRequest("Uved alespon jednu novou hodnotu: days, timeWindow, locations nebo note.");
+        var current = await skills.GetSkillMarkdownAsync(ct);
+        var updated = PreferenceTable.Update(current, courier.Name, request.Row);
+        if (updated is null)
+            return Results.Problem($"Skill {options.PreferencesSkillName} nema tabulku s radkem kuryra {courier.Name}.", statusCode: 500);
+        var diff = TextDiff.Lines(current, updated);
+        if (diff.Length == 0) return Results.BadRequest("Navrh nemeni zadnou preferenci; hodnoty uz plati.");
 
-        var change = state.AddChange(courier.Name, request.Summary, request.UpdatedSkillMarkdown, diff);
+        var summary = string.IsNullOrWhiteSpace(request.Summary) ? "viz rozdil nize" : request.Summary;
+        var change = state.AddChange(courier.Name, summary, request.Row, diff);
         var text = $"""
-            @{options.AdminName}, kuryr {courier.Name} zada o zmenu preferenci (ID {change.Id}): {request.Summary}
+            @{options.AdminName}, zadost o zmenu preferenci kuryra {courier.Name} (ID {change.Id}): {summary}
 
             Navrhovane zmeny skillu {options.PreferencesSkillName} (- puvodni, + nove):
             ```diff
@@ -298,7 +306,10 @@ public sealed class Coordinator(
         if (!approve) return $"Zmena preferenci {change.Courier} ({id}) byla zamitnuta. Skill zustava beze zmeny.";
         try
         {
-            var skillVersion = await skills.PublishAsync(change.NewSkill, ct);
+            // Applied to the current skill, so approving changes of two couriers keeps both.
+            var updated = PreferenceTable.Update(await skills.GetSkillMarkdownAsync(ct), change.Courier, change.Row)
+                ?? throw new InvalidDataException($"Skill {options.PreferencesSkillName} nema radek kuryra {change.Courier}.");
+            var skillVersion = await skills.PublishAsync(updated, ct);
             try
             {
                 var agentVersion = await skills.RollAgentAsync(skillVersion, ct);

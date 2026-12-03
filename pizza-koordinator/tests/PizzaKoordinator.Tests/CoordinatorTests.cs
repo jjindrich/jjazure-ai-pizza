@@ -73,13 +73,13 @@ public sealed class CoordinatorStateTests
     public void Preference_change_can_be_taken_once_and_restored()
     {
         var state = new CoordinatorState(new ManualTime());
-        var change = state.AddChange("Kuryr1", "jen odpoledne", "skill", "+ x");
+        var change = state.AddChange("Kuryr1", "jen odpoledne", new PreferenceRow(TimeWindow: "12:00–16:00"), "+ x");
 
         Assert.True(state.TryTakeChange(change.Id.ToUpperInvariant(), out _));
         Assert.False(state.TryTakeChange(change.Id, out _));
         state.RestoreChange(change);
         Assert.True(state.TryTakeChange(change.Id, out var restored));
-        Assert.Equal("skill", restored.NewSkill);
+        Assert.Equal("12:00–16:00", restored.Row.TimeWindow);
     }
 
     [Fact]
@@ -369,6 +369,20 @@ public sealed class OptionsAndDiffTests
         var diff = TextDiff.Lines("a\r\nb\nc\n", "a\nB\nc\nd");
         Assert.Equal("+ B\n- b\n+ d", diff);
         Assert.Equal("", TextDiff.Lines("same\n", "same"));
+    }
+
+    [Fact]
+    public void Preference_change_edits_only_the_requested_cells_of_one_courier()
+    {
+        var skill = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Skills", "courier-preferences.md"));
+
+        var updated = PreferenceTable.Update(skill, "kuryr1", new PreferenceRow(Days: "Po–Ne", TimeWindow: "18:00|22:00"));
+
+        var diff = TextDiff.Lines(skill, updated!).Split('\n');
+        Assert.Equal(2, diff.Length);
+        Assert.Contains("+ | Kuryr1 | kuryr1@jjazdev.org | Po–Ne | 18:00/22:00 | Praha 1, Praha 2, Praha 3 | Jezdí na kole, max 3 pizzy |", diff);
+        Assert.Contains(diff, line => line.StartsWith("- | Kuryr1 ", StringComparison.Ordinal));
+        Assert.Null(PreferenceTable.Update(skill, "Kuryr3", new PreferenceRow(Days: "Po")));
     }
 }
 

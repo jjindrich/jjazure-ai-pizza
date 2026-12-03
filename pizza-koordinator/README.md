@@ -60,7 +60,7 @@ Worker také dál sleduje vznik objednávek. Stávající REST API se tímto kro
 | Samostatná schůzka v kalendáři | tool `scheduleMeeting`: po potvrzení údajů vytvoří událost s účastníky přes Graph `/me/events` pod účtem agenta |
 | „Doručeno“ → objednávka hotová | tool `completeDelivery`: posune objednávku v Orders API až do `Completed` |
 | Preference kurýrů | skill [`courier-preferences`](foundry-skills/courier-preferences/SKILL.md) (zkušební data) |
-| Změna preference se schválením admina | tool `proposePreferenceChange` → diff do kanálu se zmínkou `@JJ Admin` (Work IQ) a e-mailem adminovi → admin napíše `@Pizza Koordinator schvaluji <ID>` / `zamitam <ID>` → Worker vytvoří novou verzi skillu, novou verzi agenta a novou konverzaci |
+| Změna preference se schválením admina | tool `proposePreferenceChange` s měněnými poli (`days`, `timeWindow`, `locations`, `note`) → Worker upraví jen řádek kurýra v tabulce skillu a pošle diff do kanálu se zmínkou `@JJ Admin` (Work IQ) a e-mailem adminovi → admin napíše `@Pizza Koordinator schvaluji <ID>` / `zamitam <ID>` → Worker vytvoří novou verzi skillu, novou verzi agenta a novou konverzaci |
 
 Schválení/zamítnutí vyhodnocuje Worker deterministicky (ne LLM) a přijme ho jen od
 uživatele s `AdminAadObjectId`. Dokud admin nerozhodne, skill se nemění. Pokud návrh
