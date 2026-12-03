@@ -44,8 +44,8 @@ a v importovanem ZIPu:
 | Sponsor | `jjadmin@jjazdev.org` (`<SPONSOR_OBJECT_ID>`) |
 | Worker UAMI `id-pizzakoordinator` client ID / principal ID | `<WORKER_CLIENT_ID>` / `<WORKER_PRINCIPAL_ID>` |
 | Gateway UAMI `id-pizzakoordinator-gateway` client ID / principal ID | `<GATEWAY_CLIENT_ID>` / `<GATEWAY_PRINCIPAL_ID>` |
-| Foundry agent | `pizza-koordinator-agent`, aktivni verze `8`, model `gpt-5-mini` |
-| Foundry skills | `courier-preferences` verze `3`, `delivery-coordination` verze `4`, `preference-change-approval` verze `3` |
+| Foundry agent | `pizza-koordinator-agent`, aktivni verze `10`, model `gpt-5-mini` |
+| Foundry skills | `courier-preferences` verze `3`, `delivery-coordination` verze `4`, `preference-change-approval` verze `5` |
 | Foundry nastroje agenta | MCP `pizza_orders` (`list_new_orders`, `get_order`), MCP `workiq_teams` (`SendMessageToChannel`), OpenAPI `pizzakoordinator_operations` |
 | Kuryri | `kuryr1@jjazdev.org` a `kuryr2@jjazdev.org` |
 
@@ -90,6 +90,11 @@ ze si vymysli jinou strukturu skillu i preference druheho kuryra. Oprava:
   schvaleni zmen dvou kuryru se navzajem neprepise.
 - O zmenu muze pozadat kuryr pro sebe nebo admin pro kohokoli; schvaluje vzdy admin.
 - Pri chybe nastroje agent odpovi, ze akce selhala, a uvede duvod.
+
+Nasazeno pres `Deploy-ExistingEnvironment.ps1 -ReplaceWorker` (novy Worker,
+`Verify-Deployment.ps1` prosel) a `Deploy-FoundryAgent.ps1` (agent verze 10).
+Suchy test agenta bez volani nastroje vratil pro „kazdy den vecer“ argumenty
+`courier: Kuryr1`, `days: Po–Ne`, `timeWindow: 18:00–22:00` bez dalsich poli.
 
 Nasazeno pres `Register-PizzaKoordinator.ps1` (Work IQ grant, FIC Gateway),
 `Deploy-PizzaKoordinator.ps1 -ReplaceWorker` a `Deploy-FoundryAgent.ps1`;
