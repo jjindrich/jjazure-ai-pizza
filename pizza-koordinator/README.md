@@ -64,8 +64,8 @@ Worker také dál sleduje vznik objednávek. Stávající REST API se tímto kro
 
 Schválení/zamítnutí vyhodnocuje Worker deterministicky (ne LLM) a přijme ho jen od
 uživatele s `AdminAadObjectId`. Dokud admin nerozhodne, skill se nemění. Pokud návrh
-nejde doručit do Teams ani e-mailem, Worker ho nezaeviduje (HTTP 502). Po schválení
-Worker zahodí dosavadní Foundry konverzaci, aby agent v další odpovědi četl nový skill,
+nejde doručit do Teams ani e-mailem, Worker ho nezaeviduje (HTTP 502). Po publikaci
+skillu a vytvoření nové verze agenta Worker zahodí dosavadní Foundry konverzaci, aby agent v další odpovědi četl nový skill,
 a ne starou verzi z historie. `Deploy-FoundryAgent.ps1` publikuje změněné skilly
 z repozitáře jako nové verze, ale `courier-preferences` nepřepisuje – tu vlastní
 schvalovací tok.
@@ -134,6 +134,10 @@ Workera se skutečnou identitou Gateway a ověří tak i síťovou cestu.
 - Proaktivní zprávy přes Work IQ potřebují navázaný kanál (team a channel ID z první zprávy
   v kanálu). Bez něj Worker oznámení nepošle a zaloguje chybu.
 - Fronta Gateway je v paměti každé repliky; při restartu repliky se nezpracované zprávy ztratí.
-- Vytvoření nové verze agenta po schválení používá preview REST API (`/agents/{name}/versions`);
-  pokud selže, nová verze skillu je už výchozí a stačí znovu spustit `Deploy-FoundryAgent.ps1`
-  (ten si vezme aktuální výchozí verzi `courier-preferences`).
+- Vytvoření nové verze agenta po schválení používá preview REST API (`/agents/{name}/versions`)
+  s hlavičkou `Foundry-Features: MicrosoftCopilot=V1Preview,Skills=V1Preview`.
+  Pokud aktivace selže, skill už může být publikovaný, ale Worker neohlásí úspěch a vrátí
+  žádost mezi čekající. Admin může zopakovat `@Pizza Koordinator schvaluji <ID>`;
+  změna se znovu aplikuje na aktuální skill, aby se nepřepsaly pozdější změny druhého kurýra.
+  Po restartu, kdy už žádost není v paměti, lze aktivovat již schválenou výchozí verzi
+  pomocí `Deploy-FoundryAgent.ps1` (obsah `courier-preferences` nepřepisuje).

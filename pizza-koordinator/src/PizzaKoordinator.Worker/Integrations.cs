@@ -94,16 +94,21 @@ public sealed class FoundrySkills(KoordinatorOptions options, TokenCredential cr
     public async Task<string> RollAgentAsync(string skillVersion, CancellationToken ct)
     {
         var agentUrl = $"{Project}/agents/{Uri.EscapeDataString(options.FoundryAgentName)}";
-        using var get = await FoundryRest.RequestAsync(credential, HttpMethod.Get, $"{agentUrl}?api-version=v1", ct, options.AgentFoundryFeatures);
+        var features = string.Join(",", options.AgentFoundryFeatures
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Append(SkillsFeature).Distinct(StringComparer.Ordinal));
+        using var get = await FoundryRest.RequestAsync(credential, HttpMethod.Get, $"{agentUrl}?api-version=v1", ct, features);
         using var current = await SendAsync(get, ct);
         var latest = (await current.Content.ReadFromJsonAsync<JsonObject>(ct))?["versions"]?["latest"]
             ?? throw new InvalidDataException("Agent has no latest version.");
-        var definition = latest["definition"]!.DeepClone();
-        foreach (var skill in definition["skills"]?.AsArray() ?? [])
-            if (skill?["name"]?.ToString() == options.PreferencesSkillName)
-                skill["version"] = skillVersion;
+        var definition = latest["definition"]?.DeepClone()
+            ?? throw new InvalidDataException("Agent has no definition.");
+        var preferenceSkill = definition["skills"]?.AsArray()
+            .FirstOrDefault(skill => skill?["name"]?.ToString() == options.PreferencesSkillName)
+            ?? throw new InvalidDataException("Agent does not reference the courier preferences skill.");
+        preferenceSkill["version"] = skillVersion;
 
-        using var post = await FoundryRest.RequestAsync(credential, HttpMethod.Post, $"{agentUrl}/versions?api-version=v1", ct, options.AgentFoundryFeatures);
+        using var post = await FoundryRest.RequestAsync(credential, HttpMethod.Post, $"{agentUrl}/versions?api-version=v1", ct, features);
         post.Content = JsonContent.Create(new JsonObject
         {
             ["description"] = latest["description"]?.DeepClone(),
@@ -111,7 +116,8 @@ public sealed class FoundrySkills(KoordinatorOptions options, TokenCredential cr
             ["definition"] = definition
         });
         using var created = await SendAsync(post, ct);
-        return (await created.Content.ReadFromJsonAsync<JsonObject>(ct))?["version"]?.ToString() ?? "?";
+        var version = (await created.Content.ReadFromJsonAsync<JsonObject>(ct))?["version"]?.ToString();
+        return !string.IsNullOrWhiteSpace(version) ? version : throw new InvalidDataException("Foundry returned no agent version.");
     }
 
     private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)

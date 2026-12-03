@@ -21,8 +21,8 @@ prikladu s `<...>` dosadte hodnoty sveho prostredi.
 | Orders API | `https://pizza-orders.proudflower-ac7d0444.swedencentral.azurecontainerapps.io` |
 | Orders API revision | `pizza-orders--0000007`, image digest `sha256:f4b62849b6879a24d8994112504403528590edae4c14e06dd0d326a5d72ec13e` |
 | Foundry projekt | `ai-pizza-22df-k5ihazv` / `pizza-ordering-agent` |
-| Gateway (DMZ, verejny ingress) | `ca-pizzakoordinator--0000010`, UAMI `id-pizzakoordinator-gateway`, image digest `sha256:d875b5d6aeb5b9f0da61826f69e3393cc84286560dcaa216eb9c21b6a9cdaee4` |
-| Worker (ACA Sandbox, aktivni) | `<WORKER_SANDBOX_ID>`, label `app=pizzakoordinator-worker`, image digest `sha256:dfae514294f5bce556b170df4d70bb50b412b1f2ee7c106fee07f4b59157e6fd` |
+| Gateway (DMZ, verejny ingress) | `ca-pizzakoordinator--0000012`, UAMI `id-pizzakoordinator-gateway`, image digest `sha256:95a103197042264daf19cd8d3349ed8f1c8d96c6315a1c833507d71a9f950a95` |
+| Worker (ACA Sandbox, aktivni) | `<WORKER_SANDBOX_ID>`, label `app=pizzakoordinator-worker`, image digest `sha256:a07fbe3576fd2f07e460630a043de883902c8900666d7c5f3045240bca5364cb` |
 | SandboxGroup / identita | `sbg-pizzakoordinator` / existujici UAMI `id-pizzakoordinator` |
 | Privatni Express environment | `cae-pizzakoordinator-sandbox`, public network access `Disabled` |
 | Private Endpoint | `pe-sbg-pizzakoordinator` v `vnet-pizza-22df/snet-private-endpoints` |
@@ -44,8 +44,8 @@ a v importovanem ZIPu:
 | Sponsor | `jjadmin@jjazdev.org` (`<SPONSOR_OBJECT_ID>`) |
 | Worker UAMI `id-pizzakoordinator` client ID / principal ID | `<WORKER_CLIENT_ID>` / `<WORKER_PRINCIPAL_ID>` |
 | Gateway UAMI `id-pizzakoordinator-gateway` client ID / principal ID | `<GATEWAY_CLIENT_ID>` / `<GATEWAY_PRINCIPAL_ID>` |
-| Foundry agent | `pizza-koordinator-agent`, aktivni verze `10`, model `gpt-5-mini` |
-| Foundry skills | `courier-preferences` verze `3`, `delivery-coordination` verze `4`, `preference-change-approval` verze `5` |
+| Foundry agent | `pizza-koordinator-agent`, aktivni verze `11`, model `gpt-5-mini` |
+| Foundry skills | `courier-preferences` verze `4`, `delivery-coordination` verze `4`, `preference-change-approval` verze `5` |
 | Foundry nastroje agenta | MCP `pizza_orders` (`list_new_orders`, `get_order`), MCP `workiq_teams` (`SendMessageToChannel`), OpenAPI `pizzakoordinator_operations` |
 | Kuryri | `kuryr1@jjazdev.org` a `kuryr2@jjazdev.org` |
 
@@ -96,13 +96,83 @@ Nasazeno pres `Deploy-ExistingEnvironment.ps1 -ReplaceWorker` (novy Worker,
 Suchy test agenta bez volani nastroje vratil pro „kazdy den vecer“ argumenty
 `courier: Kuryr1`, `days: Po–Ne`, `timeWindow: 18:00–22:00` bez dalsich poli.
 
+Zivy test nasledne prokazal doruceni navrhu `90ee28` v Teams (20:48 CET):
+skutecna zminka admina, diff jen radku Kuryr1 a odpoved „Zadost 90ee28 ceka
+na schvaleni adminem.“ Admin ho v Teams schvalil. Publikace skillu v4 prosla,
+ale vytvoreni nove verze agenta selhalo `403 preview_feature_required`:
+chybela hlavicka `Foundry-Features: Skills=V1Preview`. Agent v10 zustal na skillu v3.
+
+Oprava aktivace:
+- `FoundrySkills.RollAgentAsync` kombinuje nastavene agent preview features
+  s `Skills=V1Preview`, zachovava ostatni skilly, tools, harness a metadata.
+  Chybejici reference skillu nebo cislo nove verze je chyba, ne uspech.
+- Pri selhani aktivace zustava navrh k opakovanemu schvaleni. Dosavadni Foundry
+  konverzace se nemeni; zprava v Teams rozlisuje publikaci od aktivace a neobsahuje
+  surovy REST error. Opakovani pouzije aktualni obsah skillu, nikoli starsi snimek.
+- Regresni testy spousteji skutecne `ProposeAsync`, `DecideAsync` a `FoundrySkills`
+  s HTTP test handlerem: doruceni diffu e-mailem pri nedostupnem Teams kanalu,
+  neopravnene schvaleni, zamitnuti, uspech, chyba aktivace a opakovani se zachovanim
+  pozdejsi zmeny druheho kuryra. Cela sada ma 34 uspesnych testu.
+
+Po souhlasu uzivatele byl nasazen jen Worker (ACR build `dt1q`) a zmenena cilova
+URL v Gateway. Gateway image, Orders API, identity a sitova topologie zustaly
+beze zmeny. Stary Worker je zastaveny, bezi prave jeden novy. Prvni kontrola
+pripravenosti pri prepnuti vratila 500 (upstream 403), nasledna na dokoncene
+revizi `ca-pizzakoordinator--0000012` vratila `200 Healthy`.
+
+Jiz schvaleny skill v4 byl aktivovan primo opravenou produkcni C# metodou
+`FoundrySkills.RollAgentAsync("4")`: vznikl aktivni agent v11, reference ostatnich
+skillu zustaly 4/5 a obsah skillu se nezmenil. Puvodni zadost se neposilala znovu.
+Read-only dotaz do nove Foundry konverzace vratil:
+
+```text
+Kuryr1: Po–Ne, 18:00–22:00, Praha 1, Praha 2, Praha 3.
+Kuryr2: Po–Pá, 16:00–22:00, Praha 4, Praha 5.
+```
+
+`Verify-Deployment.ps1` po oprave prosel vcetne skutecneho read-only OpenAPI volani.
+Novy dotaz admina v Teams „Jake preference maji Kuryr1 a Kuryr2?“ byl prijat
+v 21:16 CET, oznacen ocima a Worker vratil odpoved za 44 sekund. Gateway ji
+odeslala do puvodniho vlakna v 21:17; Bot Connector potvrdil `201`. Finalni text
+v klientovi Teams nebyl overen: web zustal po obnoveni na nacitaci obrazovce.
+Doruceni schvalovaciho e-mailu a nove schvaleni celeho toku po vymene Workeru
+nebyly overeny; pro obnovu puvodni zadosti se pouzilo jeji skutecne predchozi
+schvaleni a opravena C# metoda, nikoli novy navrh ani predstirane rozhodnuti admina.
+
+Prikazy pouzite pro omezenou vymenu Workeru (hodnoty identity a subscription
+dosadte ze sveho prostredi; lokalni manifest musi odpovidat bezicimu Workeru):
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+az account set --subscription '<AZURE_SUBSCRIPTION_ID>'
+az acr build --registry crpizza22dfk5ihazv `
+  --image pizzakoordinator-worker:preference-activation-20261203 `
+  --file pizza-koordinator\src\PizzaKoordinator.Worker\Dockerfile . --no-logs
+$digest = az acr repository show -n crpizza22dfk5ihazv `
+  --image pizzakoordinator-worker:preference-activation-20261203 --query digest -o tsv
+$manifest = Get-Content pizza-koordinator\.local\worker-sandbox.json -Raw | ConvertFrom-Json
+$settings = @($manifest.environment.PSObject.Properties | ForEach-Object { "$($_.Name)=$($_.Value)" })
+$worker = & .\pizza-koordinator\scripts\Deploy-WorkerSandbox.ps1 `
+  -SubscriptionId '<AZURE_SUBSCRIPTION_ID>' -ResourceGroup rg-jjazure-ai-pizza-apps `
+  -GatewayEnvironmentName cae-pizza-22df -WorkerIdentityId '<WORKER_UAMI_RESOURCE_ID>' `
+  -Image "crpizza22dfk5ihazv.azurecr.io/pizzakoordinator-worker@$digest" `
+  -Settings $settings -ReplaceWorker
+az containerapp update -g rg-jjazure-ai-pizza-apps -n ca-pizzakoordinator `
+  --set-env-vars "Gateway__WorkerUrl=$($worker.WorkerUrl)" -o none
+```
+
+Repozitarovy `courier-preferences/SKILL.md` je jen vychozi ukazka. Schvalene
+runtime preference vlastni Foundry; nasazeni je nesmi nahradit obsahem repozitare.
+
 Nasazeno pres `Register-PizzaKoordinator.ps1` (Work IQ grant, FIC Gateway),
 `Deploy-PizzaKoordinator.ps1 -ReplaceWorker` a `Deploy-FoundryAgent.ps1`;
 `Verify-Deployment.ps1` prosel. Zive v Teams overeno: strucna odpoved z Gateway
 („Mame 2 nove objednavky.“), reakce 👀, oznameni nove objednavky a urgence po
 3 minutach pres Work IQ se skutecnymi zminkami @Kuryr1 a @Kuryr2. Prevzeti
-rozvozu kuryrem, dokonceni a schvaleni/zamitnuti zmeny preferenci nebyly na prani
-uzivatele zive testovany; pokryvaji je jednotkove testy.
+rozvozu kuryrem, dokonceni a zamitnuti zmeny preferenci nebyly na prani
+uzivatele zive testovany; pokryvaji je jednotkove testy. Navrh a schvaleni byly
+pozdeji overeny skutecnymi zpravami admina, viz oprava vyse.
 
 Pri nasazeni 1. 12. byl Worker se souhlasem uzivatele vymenen a stary Sandbox
 zustal zastaveny. Jeho stav v pameti, vcetne prirazeni a cekajicich schvaleni,

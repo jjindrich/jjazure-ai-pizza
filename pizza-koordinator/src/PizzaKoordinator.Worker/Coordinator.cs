@@ -318,8 +318,9 @@ public sealed class Coordinator(
             }
             catch (Exception ex)
             {
+                state.RestoreChange(change);
                 logger.LogWarning(ex, "Agent version refresh failed after publishing skill version {Version}", skillVersion);
-                return $"Schvaleno a skill v{skillVersion} je vychozi verze, ale novou verzi agenta se nepodarilo vytvorit ({ex.Message}). Spustte znovu Deploy-FoundryAgent.ps1.";
+                return $"Skill v{skillVersion} byl publikovan, ale aktivaci novych preferenci u agenta nelze potvrdit. Zadost zustava k vyrizeni; zopakujte \"schvaluji {id}\".";
             }
         }
         catch (Exception ex)
