@@ -6,7 +6,7 @@ jeho nasazovaci konfigurace take pouziva anonymizovane identifikatory.
 
 ## Aktualni prostredi
 
-Nasledujici hodnoty jsou snimek stavu overeneho 3. 12. 2026;
+Nasledujici hodnoty jsou snimek stavu overeneho 3. 12. 2026 (skala a revize Gateway aktualizovany 9. 12.);
 revize, image a ID Workeru se pri dalsim nasazeni mohou zmenit.
 ID tenanta, subscription a konkretnich objektu jsou anonymizovana; pred spustenim
 prikladu s `<...>` dosadte hodnoty sveho prostredi.
@@ -21,7 +21,7 @@ prikladu s `<...>` dosadte hodnoty sveho prostredi.
 | Orders API | `https://pizza-orders.proudflower-ac7d0444.swedencentral.azurecontainerapps.io` |
 | Orders API revision | `pizza-orders--0000007`, image digest `sha256:f4b62849b6879a24d8994112504403528590edae4c14e06dd0d326a5d72ec13e` |
 | Foundry projekt | `ai-pizza-22df-k5ihazv` / `pizza-ordering-agent` |
-| Gateway (DMZ, verejny ingress) | `ca-pizzakoordinator--0000012`, UAMI `id-pizzakoordinator-gateway`, image digest `sha256:95a103197042264daf19cd8d3349ed8f1c8d96c6315a1c833507d71a9f950a95` |
+| Gateway (DMZ, verejny ingress) | `ca-pizzakoordinator--0000013`, 0-3 repliky, UAMI `id-pizzakoordinator-gateway`, image digest `sha256:95a103197042264daf19cd8d3349ed8f1c8d96c6315a1c833507d71a9f950a95` |
 | Worker (ACA Sandbox, aktivni) | `<WORKER_SANDBOX_ID>`, label `app=pizzakoordinator-worker`, image digest `sha256:a07fbe3576fd2f07e460630a043de883902c8900666d7c5f3045240bca5364cb` |
 | SandboxGroup / identita | `sbg-pizzakoordinator` / existujici UAMI `id-pizzakoordinator` |
 | Privatni Express environment | `cae-pizzakoordinator-sandbox`, public network access `Disabled` |
@@ -585,18 +585,39 @@ prohlednete SandboxGroup podle labelu `app` a `configuration` z ulozeneho manife
 Skript nezkousi vytvoreni automaticky opakovat a pri duplicitach skonci. Zastavene
 Sandboxy a nepouzite disk images odstranuje spravce az po rozhodnuti o obnove.
 
+## Minimum replik 0 (9. 12. 2026)
+
+V `rg-jjazure-ai-pizza-apps` maji vsechny tri Container Apps minimum replik 0.
+`pizza-catalog` a `pizza-orders` je uz mely (maximum 1); u Gateway
+`ca-pizzakoordinator` se minimum snizilo z 1 na 0, maximum zustalo 3.
+Image, identity a konfigurace kontejneru se nemenily. Stejne minimum pouziva
+`Deploy-PizzaKoordinator.ps1` pri vytvoreni i aktualizaci Gateway.
+
+```powershell
+az containerapp update --subscription '<AZURE_SUBSCRIPTION_ID>' `
+  -g rg-jjazure-ai-pizza-apps -n ca-pizzakoordinator --min-replicas 0 -o none
+```
+
+Navrat na puvodni minimum: stejny prikaz s `--min-replicas 1`.
+Minimum 0 umoznuje scale-to-zero pri necinnosti, nezarucuje aktualni pocet replik 0.
+Prvni HTTP pozadavek po uspani muze cekat na cold start. Polling Orders API
+Workerem a volani nastroju pres Gateway mohou aplikace udrzovat aktivni.
+Tato zmena neridi zivotni cyklus samostatneho ACA Sandbox Workeru, ktery ma
+vlastni nastaveni auto-suspend. Autonomni sledovani objednavek a urgence vyzaduji
+bezici Worker a jeho provoz ma samostatne naklady.
+
 ## Chovani a provozni omezeni
 
 - Orders API se dotazuje kazdych 30 sekund. Kuryrum se po 3 minutach bez reakce
   posle urgence; nejvyse pet urgenci.
 - Stav koordinace je v pameti Workeru a bezi prave jeden aktivni Sandbox (Gateway
-  ma 1–3 repliky a drzi jen frontu nezpracovanych zprav). Po restartu nebo vymene
+  ma 0–3 repliky a drzi jen frontu nezpracovanych zprav). Po restartu nebo vymene
   Workeru je potreba znovu navazat kanal
   zpravou `@Pizza Koordinator ahoj`. Pred navazanim kanalu se muze jako docasny
   cil oznameni pouzit prvni osobni chat; skutecny kanal ho pozdeji nahradi.
 - Prijate zpravy jsou pouze v pametove fronte Gateway o kapacite 100; kazda replika
   ma vlastni frontu a zpracovava ji postupne. Potvrzeni prijeti Teams neznamena
-  dokonceni a pri restartu repliky se fronta ztrati. Worker zpracovava tahy agenta
+  dokonceni a pri restartu nebo scale-in repliky se fronta ztrati. Worker zpracovava tahy agenta
   postupne a sdili jedno Foundry conversation ID pro zpravy a autonomni udalosti,
   nikoli samostatnou historii pro kazdy chat; po schvaleni zmeny preferenci zacina
   novou konverzaci.
