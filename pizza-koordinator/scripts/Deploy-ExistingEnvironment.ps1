@@ -66,7 +66,7 @@ try {
     $prepared | ConvertTo-Json | Set-Content (Join-Path $local 'prepared.json')
     & (Join-Path $PSScriptRoot 'Register-PizzaKoordinator.ps1') `
         -MessagingEndpoint $prepared.MessagingEndpoint -WorkerIdentityPrincipalId $prepared.WorkerIdentityPrincipalId `
-        -TenantId $TenantId -TeamsAppId $TeamsAppId
+        -GatewayIdentityPrincipalId $prepared.GatewayIdentityPrincipalId -TenantId $TenantId -TeamsAppId $TeamsAppId
     $blueprint = (Get-Content (Join-Path $root 'a365.generated.config.json') -Raw | ConvertFrom-Json).agentBlueprintId
     $deployed = & (Join-Path $PSScriptRoot 'Deploy-PizzaKoordinator.ps1') @parameters -BlueprintId $blueprint `
         -GatewayImage $GatewayImage -WorkerImage $WorkerImage -ReplaceWorker:$ReplaceWorker

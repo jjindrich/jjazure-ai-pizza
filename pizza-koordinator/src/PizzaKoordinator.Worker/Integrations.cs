@@ -4,14 +4,13 @@ using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Azure.AI.Extensions.OpenAI;
 using Azure.Core;
-using Microsoft.Teams.Apps;
+using Microsoft.Teams.Core.Hosting;
 using Microsoft.Teams.Core.Schema;
 using OpenAI.Responses;
 using Pizza.Contracts;
@@ -95,16 +94,21 @@ public sealed class FoundrySkills(KoordinatorOptions options, TokenCredential cr
     public async Task<string> RollAgentAsync(string skillVersion, CancellationToken ct)
     {
         var agentUrl = $"{Project}/agents/{Uri.EscapeDataString(options.FoundryAgentName)}";
-        using var get = await FoundryRest.RequestAsync(credential, HttpMethod.Get, $"{agentUrl}?api-version=v1", ct, options.AgentFoundryFeatures);
+        var features = string.Join(",", options.AgentFoundryFeatures
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Append(SkillsFeature).Distinct(StringComparer.Ordinal));
+        using var get = await FoundryRest.RequestAsync(credential, HttpMethod.Get, $"{agentUrl}?api-version=v1", ct, features);
         using var current = await SendAsync(get, ct);
         var latest = (await current.Content.ReadFromJsonAsync<JsonObject>(ct))?["versions"]?["latest"]
             ?? throw new InvalidDataException("Agent has no latest version.");
-        var definition = latest["definition"]!.DeepClone();
-        foreach (var skill in definition["skills"]?.AsArray() ?? [])
-            if (skill?["name"]?.ToString() == options.PreferencesSkillName)
-                skill["version"] = skillVersion;
+        var definition = latest["definition"]?.DeepClone()
+            ?? throw new InvalidDataException("Agent has no definition.");
+        var preferenceSkill = definition["skills"]?.AsArray()
+            .FirstOrDefault(skill => skill?["name"]?.ToString() == options.PreferencesSkillName)
+            ?? throw new InvalidDataException("Agent does not reference the courier preferences skill.");
+        preferenceSkill["version"] = skillVersion;
 
-        using var post = await FoundryRest.RequestAsync(credential, HttpMethod.Post, $"{agentUrl}/versions?api-version=v1", ct, options.AgentFoundryFeatures);
+        using var post = await FoundryRest.RequestAsync(credential, HttpMethod.Post, $"{agentUrl}/versions?api-version=v1", ct, features);
         post.Content = JsonContent.Create(new JsonObject
         {
             ["description"] = latest["description"]?.DeepClone(),
@@ -112,7 +116,8 @@ public sealed class FoundrySkills(KoordinatorOptions options, TokenCredential cr
             ["definition"] = definition
         });
         using var created = await SendAsync(post, ct);
-        return (await created.Content.ReadFromJsonAsync<JsonObject>(ct))?["version"]?.ToString() ?? "?";
+        var version = (await created.Content.ReadFromJsonAsync<JsonObject>(ct))?["version"]?.ToString();
+        return !string.IsNullOrWhiteSpace(version) ? version : throw new InvalidDataException("Foundry returned no agent version.");
     }
 
     private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -142,11 +147,10 @@ public interface IGraphClient
 {
     Task<CreatedEvent> CreateEventAsync(ChannelIdentity identity, object graphEvent, CancellationToken ct);
     Task SendMailAsync(ChannelIdentity identity, string to, string subject, string body, CancellationToken ct);
-    Task ReactAsync(ChannelIdentity identity, string messagePath, string reaction, CancellationToken ct);
 }
 
 /// <summary>Microsoft Graph as the PizzaKoordinator agentic user (calendar invites and mail).</summary>
-public sealed class GraphClient(TeamsBotApplication teams, IHttpClientFactory httpClientFactory) : IGraphClient
+public sealed class GraphClient([FromKeyedServices("AzureAd")] BotTokenProvider tokens, IHttpClientFactory httpClientFactory) : IGraphClient
 {
     public async Task<CreatedEvent> CreateEventAsync(ChannelIdentity identity, object graphEvent, CancellationToken ct)
     {
@@ -178,14 +182,10 @@ public sealed class GraphClient(TeamsBotApplication teams, IHttpClientFactory ht
         }, ct);
     }
 
-    public async Task ReactAsync(ChannelIdentity identity, string messagePath, string reaction, CancellationToken ct)
-    {
-        using var _ = await SendAsync(identity, $"/v1.0/{messagePath}/setReaction", new { reactionType = reaction }, ct);
-    }
-
     private async Task<HttpResponseMessage> SendAsync(ChannelIdentity identity, string path, object payload, CancellationToken ct)
     {
-        var token = await teams.GetAgenticGraphTokenAsync(JsonSerializer.Deserialize<AgenticIdentity>(identity.AgenticIdentity)!, ct);
+        var token = await tokens.GetAgenticUserTokenAsync(JsonSerializer.Deserialize<AgenticIdentity>(identity.AgenticIdentity)!,
+            "https://graph.microsoft.com/.default", ct) ?? throw new InvalidOperationException("Agentic user Graph token is unavailable.");
         using var request = new HttpRequestMessage(HttpMethod.Post, "https://graph.microsoft.com" + path) { Content = JsonContent.Create(payload) };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         var response = await httpClientFactory.CreateClient().SendAsync(request, ct);
@@ -228,18 +228,5 @@ public sealed class OrdersClient(HttpClient http)
             order = await response.Content.ReadFromJsonAsync<PizzaOrder>(Json, ct);
         }
         return order;
-    }
-}
-
-public static class TeamsCompatibility
-{
-    // Teams Apps 2.2.1 documents this API but does not expose it publicly (same workaround as mvp-pizzaops).
-    public static async Task<string> GetAgenticGraphTokenAsync(this TeamsBotApplication application, AgenticIdentity identity, CancellationToken ct = default)
-    {
-        var method = typeof(TeamsBotApplication).GetMethod("GetAgenticGraphTokenAsync", BindingFlags.Instance | BindingFlags.NonPublic,
-            binder: null, types: [typeof(AgenticIdentity), typeof(CancellationToken)], modifiers: null)
-            ?? throw new MissingMethodException("The Teams SDK no longer exposes Agentic User Graph token acquisition.");
-        return await (Task<string?>)method.Invoke(application, [identity, ct])!
-            ?? throw new InvalidOperationException("The Teams SDK could not acquire an Agentic User Graph token.");
     }
 }

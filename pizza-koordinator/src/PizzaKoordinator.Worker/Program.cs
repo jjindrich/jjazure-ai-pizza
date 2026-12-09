@@ -1,9 +1,10 @@
 extern alias AzureIdentity;
 
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Azure.Core;
 using Microsoft.Identity.Web;
-using Microsoft.Teams.Apps;
+using Microsoft.Teams.Core.Hosting;
 using PizzaKoordinator.Worker;
 
 // ACA Sandbox Worker behind Private Link. Only the DMZ Gateway's identity may call it.
@@ -34,13 +35,13 @@ builder.Services.AddSingleton<CoordinatorState>();
 builder.Services.AddSingleton<FoundryAgent>();
 builder.Services.AddSingleton<FoundrySkills>();
 builder.Services.AddSingleton<IGraphClient, GraphClient>();
+builder.Services.AddSingleton<WorkIqTeams>();
 builder.Services.AddSingleton<Coordinator>();
-builder.Services.AddHostedService<OrderWatcher>();
 builder.Services.AddSingleton<TeamsInbox>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<TeamsInbox>());
+builder.Services.AddHostedService<OrderWatcher>();
 builder.Services.AddHealthChecks();
-// Outbound only (replies, channel posts, agentic Graph tokens); Teams ingress lives in the Gateway.
-builder.Services.AddTeamsBotApplication("AzureAd");
+// Agentic user tokens only (Graph, Work IQ); Teams ingress and replies live in the Gateway.
+builder.Services.AddConversationClient("AzureAd");
 builder.Services.AddAuthentication().AddMicrosoftIdentityWebApi(builder.Configuration.GetSection("ToolApi"), "Tools");
 builder.Services.AddAuthorization(auth => auth.AddPolicy("gateway", policy =>
 {
@@ -55,10 +56,13 @@ app.MapHealthChecks("/health");
 
 var gateway = app.MapGroup("").RequireAuthorization("gateway");
 var inbox = app.Services.GetRequiredService<TeamsInbox>();
+var workIq = app.Services.GetRequiredService<WorkIqTeams>();
 var state = app.Services.GetRequiredService<CoordinatorState>();
 var coordinator = app.Services.GetRequiredService<Coordinator>();
-gateway.MapPost("/internal/teams/activities", (JsonElement activity) =>
-    inbox.TryEnqueue(activity) ? Results.Accepted() : Results.StatusCode(StatusCodes.Status503ServiceUnavailable));
+// One Teams turn: the Gateway waits for the reply activity and sends it to Teams itself.
+gateway.MapPost("/internal/teams/turn", async (JsonElement activity, CancellationToken ct) =>
+    await inbox.HandleAsync(activity, ct) is { } reply ? Results.Content(reply, "application/json") : Results.NoContent());
+gateway.MapPost("/v1/workiq/teams", (JsonObject rpc, CancellationToken ct) => workIq.McpAsync(rpc, ct));
 gateway.MapGet("/v1/deliveries", () => state.Snapshot());
 gateway.MapPost("/v1/deliveries/assign", (AssignRequest request, CancellationToken ct) => coordinator.AssignAsync(request, ct));
 gateway.MapPost("/v1/deliveries/complete", (CompleteRequest request, CancellationToken ct) => coordinator.CompleteAsync(request, ct));

@@ -1,8 +1,11 @@
 using System.Security.Claims;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Azure.Core;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
 using Pizza.Contracts;
@@ -73,13 +76,13 @@ public sealed class CoordinatorStateTests
     public void Preference_change_can_be_taken_once_and_restored()
     {
         var state = new CoordinatorState(new ManualTime());
-        var change = state.AddChange("Kuryr1", "jen odpoledne", "skill", "+ x");
+        var change = state.AddChange("Kuryr1", "jen odpoledne", new PreferenceRow(TimeWindow: "12:00–16:00"), "+ x");
 
         Assert.True(state.TryTakeChange(change.Id.ToUpperInvariant(), out _));
         Assert.False(state.TryTakeChange(change.Id, out _));
         state.RestoreChange(change);
         Assert.True(state.TryTakeChange(change.Id, out var restored));
-        Assert.Equal("skill", restored.NewSkill);
+        Assert.Equal("12:00–16:00", restored.Row.TimeWindow);
     }
 
     [Fact]
@@ -171,6 +174,7 @@ public sealed class ChannelCaptureTests
         Assert.Equal("channel;messageid=42", inbound.Reply.ConversationId);
         Assert.Equal(("courier-1", "Kuryr1", "message", "ahoj"), (inbound.Sender.AadObjectId, inbound.Sender.Name, inbound.Type, inbound.Text));
         Assert.Contains("agent-user", inbound.Reply.AgenticIdentity);
+        Assert.Equal("user", state.TeamsUserIds["COURIER-1"]);
         coordinator.Capture(Activity("email", "channel", "mail-channel"));
         Assert.Equal("channel;messageid=42", state.Channel?.ConversationId);
     }
@@ -196,8 +200,6 @@ public sealed class MeetingSchedulingTests
 
         public Task SendMailAsync(ChannelIdentity identity, string to, string subject, string body, CancellationToken ct) =>
             MailError is null ? Task.CompletedTask : Task.FromException(MailError);
-
-        public Task ReactAsync(ChannelIdentity identity, string messagePath, string reaction, CancellationToken ct) => Task.CompletedTask;
     }
 
     private static Coordinator Create(CoordinatorState state, IGraphClient graph, KoordinatorOptions? options = null, OrdersClient? orders = null) =>
@@ -324,6 +326,198 @@ public sealed class MeetingSchedulingTests
     }
 }
 
+public sealed class PreferenceChangeTests
+{
+    private sealed class TestCredential : TokenCredential
+    {
+        public override AccessToken GetToken(TokenRequestContext requestContext, CancellationToken cancellationToken) =>
+            new("test-token", DateTimeOffset.UtcNow.AddHours(1));
+        public override ValueTask<AccessToken> GetTokenAsync(TokenRequestContext requestContext, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(GetToken(requestContext, cancellationToken));
+    }
+
+    private sealed class FoundryHandler : HttpMessageHandler, IHttpClientFactory
+    {
+        public string Markdown { get; set; } = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Skills", "courier-preferences.md"));
+        public int Publications { get; private set; }
+        public bool FailAgentCreation { get; set; }
+        public JsonNode? Agent { get; private set; }
+        public HttpClient CreateClient(string name) => new(this, disposeHandler: false);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/skills/courier-preferences/content", StringComparison.Ordinal))
+            {
+                using var buffer = new MemoryStream();
+                using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+                using (var writer = new StreamWriter(zip.CreateEntry("SKILL.md").Open(), Encoding.UTF8))
+                    await writer.WriteAsync(Markdown);
+                return new(HttpStatusCode.OK) { Content = new ByteArrayContent(buffer.ToArray()) };
+            }
+            if (path.EndsWith("/skills/courier-preferences/versions", StringComparison.Ordinal))
+            {
+                var parts = Assert.IsType<MultipartFormDataContent>(request.Content);
+                Markdown = await parts.Single(p => p.Headers.ContentDisposition?.FileName?.Trim('"') == "SKILL.md").ReadAsStringAsync(ct);
+                Publications++;
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { version = (3 + Publications).ToString() }) };
+            }
+            if (request.Method == HttpMethod.Get)
+                return new(HttpStatusCode.OK)
+                {
+                    Content = JsonContent.Create(new
+                    {
+                        versions = new
+                        {
+                            latest = new
+                            {
+                                description = "Coordinator",
+                                metadata = new { retained = "yes" },
+                                definition = new
+                                {
+                                    kind = "prompt",
+                                    model = "test-model",
+                                    harness = new { type = "microsoft_copilot_preview" },
+                                    skills = new[] { new { name = "courier-preferences", version = "3" }, new { name = "delivery-coordination", version = "4" } }
+                                }
+                            }
+                        }
+                    })
+                };
+            Assert.EndsWith("/agents/pizza-koordinator-agent/versions", path);
+            var features = string.Join(",", request.Headers.GetValues("Foundry-Features"));
+            if (!features.Contains("Skills=V1Preview", StringComparison.Ordinal))
+                return new(HttpStatusCode.Forbidden) { Content = new StringContent("preview_feature_required: Skills=V1Preview") };
+            Assert.Contains("MicrosoftCopilot=V1Preview", features);
+            if (FailAgentCreation)
+                return new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("Unavailable") };
+            Agent = JsonNode.Parse(await request.Content!.ReadAsStringAsync(ct));
+            return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { version = "11" }) };
+        }
+    }
+
+    private sealed class MailClient : IGraphClient
+    {
+        public string? Body { get; private set; }
+        public bool Fail { get; init; }
+        public Task<CreatedEvent> CreateEventAsync(ChannelIdentity identity, object graphEvent, CancellationToken ct) =>
+            throw new NotSupportedException();
+        public Task SendMailAsync(ChannelIdentity identity, string to, string subject, string body, CancellationToken ct)
+        {
+            Body = body;
+            return Fail ? Task.FromException(new HttpRequestException("Mail unavailable")) : Task.CompletedTask;
+        }
+    }
+
+    private static Coordinator Create(CoordinatorState state, FoundryHandler foundry, MailClient mail)
+    {
+        var options = new KoordinatorOptions
+        {
+            FoundryEndpoint = "https://foundry.example.test/api/projects/pizza",
+            AdminAadObjectId = "admin-id",
+            Couriers = [new() { Name = "Kuryr1" }, new() { Name = "Kuryr2" }]
+        };
+        var skills = new FoundrySkills(options, new TestCredential(), foundry);
+        // No bound channel: exercise the supported e-mail fallback without a Work IQ token.
+        var teams = new WorkIqTeams(options, state, null!, foundry, NullLogger<WorkIqTeams>.Instance);
+        return new(options, state, null!, skills, mail, null!, teams, TimeProvider.System, NullLogger<Coordinator>.Instance);
+    }
+
+    private static CoordinatorState State() => new(TimeProvider.System)
+    {
+        Channel = new("tenant", "chat", "https://example.test", "agent"),
+        ConversationId = "old-conversation"
+    };
+
+    private static readonly ProposeRequest Request = new("Kuryr1", "kazdy den vecer", "Po–Ne", "18:00–22:00");
+    private static readonly Sender Admin = new("admin-id", "Admin", "channel");
+    private static JsonNode ResultValue(IResult result) =>
+        JsonSerializer.SerializeToNode(Assert.IsAssignableFrom<IValueHttpResult>(result).Value)!;
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Proposal_delivers_a_diff_and_only_an_admin_decision_can_publish(bool approve)
+    {
+        using var foundry = new FoundryHandler();
+        var original = foundry.Markdown;
+        var state = State();
+        var mail = new MailClient();
+        var coordinator = Create(state, foundry, mail);
+
+        var proposal = ResultValue(await coordinator.ProposeAsync(Request, default));
+        var id = proposal["Id"]!.ToString();
+        Assert.True(proposal["emailedAdmin"]!.GetValue<bool>());
+        Assert.False(proposal["postedToTeams"]!.GetValue<bool>());
+        Assert.Contains(id, mail.Body);
+        Assert.Contains(proposal["diff"]!.ToString(), mail.Body);
+        Assert.Equal(2, proposal["diff"]!.ToString().Split('\n').Length);
+        Assert.Equal(original, foundry.Markdown);
+        Assert.Equal(0, foundry.Publications);
+
+        await coordinator.DecideAsync(new("courier-id", "Admin", "channel"), true, id, default);
+        Assert.Equal(0, foundry.Publications);
+        var answer = await coordinator.DecideAsync(Admin, approve, id, default);
+        Assert.False(state.TryTakeChange(id, out _));
+        if (!approve)
+        {
+            Assert.Contains("zamitnuta", answer);
+            Assert.Equal(original, foundry.Markdown);
+            Assert.Null(foundry.Agent);
+            Assert.Equal("old-conversation", state.ConversationId);
+            return;
+        }
+        Assert.Contains("Schvaleno.", answer);
+        Assert.Equal(1, foundry.Publications);
+        Assert.Contains("| Po–Ne | 18:00–22:00 |", foundry.Markdown);
+        Assert.Equal("4", foundry.Agent!["definition"]!["skills"]![0]!["version"]!.ToString());
+        Assert.Equal("delivery-coordination", foundry.Agent["definition"]!["skills"]![1]!["name"]!.ToString());
+        Assert.Equal("yes", foundry.Agent["metadata"]!["retained"]!.ToString());
+        Assert.Equal("microsoft_copilot_preview", foundry.Agent["definition"]!["harness"]!["type"]!.ToString());
+        Assert.Null(state.ConversationId);
+    }
+
+    [Fact]
+    public async Task Failed_agent_activation_keeps_the_request_retryable_and_preserves_later_changes()
+    {
+        using var foundry = new FoundryHandler { FailAgentCreation = true };
+        var state = State();
+        var coordinator = Create(state, foundry, new MailClient());
+        var proposal = ResultValue(await coordinator.ProposeAsync(Request, default));
+        var id = proposal["Id"]!.ToString();
+
+        var failed = await coordinator.DecideAsync(Admin, true, id, default);
+        Assert.Contains("aktivaci novych preferenci u agenta nelze potvrdit", failed);
+        Assert.Contains(id, failed);
+        Assert.Null(foundry.Agent);
+        Assert.Equal("old-conversation", state.ConversationId);
+        Assert.Equal(1, foundry.Publications);
+
+        foundry.Markdown = PreferenceTable.Update(foundry.Markdown, "Kuryr2", new(Locations: "Praha 6"))!;
+        foundry.FailAgentCreation = false;
+        var retried = await coordinator.DecideAsync(Admin, true, id, default);
+        Assert.Contains("Schvaleno.", retried);
+        Assert.Contains("Praha 6", foundry.Markdown);
+        Assert.Contains("| Po–Ne | 18:00–22:00 |", foundry.Markdown);
+        Assert.Equal("5", foundry.Agent!["definition"]!["skills"]![0]!["version"]!.ToString());
+        Assert.Null(state.ConversationId);
+    }
+
+    [Fact]
+    public async Task Failed_delivery_does_not_leave_an_approvable_request()
+    {
+        using var foundry = new FoundryHandler();
+        var state = State();
+        var mail = new MailClient { Fail = true };
+        var result = await Create(state, foundry, mail).ProposeAsync(Request, default);
+        Assert.Equal(502, Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode);
+        var id = System.Text.RegularExpressions.Regex.Match(mail.Body!, @"\(ID ([0-9a-f]{6})\)").Groups[1].Value;
+        Assert.NotEmpty(id);
+        Assert.False(state.TryTakeChange(id, out _));
+        Assert.Equal(0, foundry.Publications);
+    }
+}
+
 public sealed class OptionsAndDiffTests
 {
     [Theory]
@@ -371,6 +565,20 @@ public sealed class OptionsAndDiffTests
         Assert.Equal("+ B\n- b\n+ d", diff);
         Assert.Equal("", TextDiff.Lines("same\n", "same"));
     }
+
+    [Fact]
+    public void Preference_change_edits_only_the_requested_cells_of_one_courier()
+    {
+        var skill = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Skills", "courier-preferences.md"));
+
+        var updated = PreferenceTable.Update(skill, "kuryr1", new PreferenceRow(Days: "Po–Ne", TimeWindow: "18:00|22:00"));
+
+        var diff = TextDiff.Lines(skill, updated!).Split('\n');
+        Assert.Equal(2, diff.Length);
+        Assert.Contains("+ | Kuryr1 | kuryr1@jjazdev.org | Po–Ne | 18:00/22:00 | Praha 1, Praha 2, Praha 3 | Jezdí na kole, max 3 pizzy |", diff);
+        Assert.Contains(diff, line => line.StartsWith("- | Kuryr1 ", StringComparison.Ordinal));
+        Assert.Null(PreferenceTable.Update(skill, "Kuryr3", new PreferenceRow(Days: "Po")));
+    }
 }
 
 public sealed class TeamsReplyTests
@@ -389,11 +597,59 @@ public sealed class TeamsReplyTests
     }
 #pragma warning restore OPENAI001
 
-    [Theory]
-    [InlineData("""{"id":"m1","conversation":{"id":"19:a@unq.gbl.spaces","conversationType":"personal"}}""", "chats/19%3Aa%40unq.gbl.spaces/messages/m1")]
-    [InlineData("""{"id":"r1","conversation":{"id":"19:c@thread.tacv2;messageid=r1","conversationType":"channel"},"channelData":{"team":{"aadGroupId":"g"},"channel":{"id":"19:c@thread.tacv2"}}}""", "teams/g/channels/19%3Ac%40thread.tacv2/messages/r1")]
-    [InlineData("""{"id":"m2","conversation":{"id":"19:c@thread.tacv2;messageid=r1","conversationType":"channel"},"channelData":{"team":{"aadGroupId":"g"},"channel":{"id":"19:c@thread.tacv2"}}}""", "teams/g/channels/19%3Ac%40thread.tacv2/messages/r1/replies/m2")]
-    [InlineData("""{"id":"m3","conversation":{"id":"19:c@thread.tacv2","conversationType":"channel"},"channelData":{}}""", null)]
-    public void Seen_reaction_targets_the_inbound_message(string json, string? expected) =>
-        Assert.Equal(expected, TeamsInbox.MessagePath(JsonDocument.Parse(json).RootElement));
+    private static readonly KoordinatorOptions People = new()
+    {
+        Couriers = [new() { Name = "Kuryr1", AadObjectId = "oid-1" }, new() { Name = "Kuryr2", AadObjectId = "oid-2" }],
+        AdminAadObjectId = "oid-admin"
+    };
+
+    [Fact]
+    public void Reply_names_become_teams_mentions_with_known_teams_ids()
+    {
+        var reply = JsonNode.Parse(TeamsInbox.ReplyActivity("Bere to @kuryr1, ne @Kuryr2; @Kuryr10 neexistuje.", People,
+            new Dictionary<string, string> { ["oid-1"] = "29:one" }))!;
+        Assert.Equal("Bere to <at>Kuryr1</at>, ne <at>Kuryr2</at>; @Kuryr10 neexistuje.", reply["text"]!.ToString());
+        var mentioned = reply["entities"]!.AsArray().Select(e => (e!["text"]!.ToString(), e["mentioned"]!["id"]!.ToString())).ToArray();
+        Assert.Equal([("<at>Kuryr1</at>", "29:one"), ("<at>Kuryr2</at>", "oid-2")], mentioned);
+        Assert.Null(JsonNode.Parse(TeamsInbox.ReplyActivity("Mame 5 objednavek.", People))!["entities"]);
+    }
+
+    [Fact]
+    public void Work_iq_post_is_html_with_a_diff_block_and_mentions()
+    {
+        var workIq = new WorkIqTeams(People, new CoordinatorState(TimeProvider.System), null!, null!, NullLogger<WorkIqTeams>.Instance);
+        var (html, people) = workIq.Format("@jj admin, zmena <x>:\r\n```diff\n+ B\n- b\n```\nSchvalte.");
+        Assert.Equal("@JJ Admin, zmena &lt;x&gt;:<br><pre>+ B\n- b</pre><br>Schvalte.", html);
+        Assert.Equal([("JJ Admin", "oid-admin")], people);
+    }
+
+    [Fact]
+    public async Task Mcp_facade_lists_one_tool_and_rejects_unknown_calls()
+    {
+        var workIq = new WorkIqTeams(People, new CoordinatorState(TimeProvider.System), null!, null!, NullLogger<WorkIqTeams>.Instance);
+        async Task<JsonNode> Rpc(string json) => ResultJson(await workIq.McpAsync(JsonNode.Parse(json)!.AsObject(), default));
+
+        Assert.Equal(202, Assert.IsAssignableFrom<IStatusCodeHttpResult>(
+            await workIq.McpAsync(JsonNode.Parse("""{"jsonrpc":"2.0","method":"notifications/initialized"}""")!.AsObject(), default)).StatusCode);
+        Assert.Equal("2025-03-26", (await Rpc("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"""))["result"]!["protocolVersion"]!.ToString());
+        var tool = Assert.Single((await Rpc("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}"""))["result"]!["tools"]!.AsArray())!;
+        Assert.Equal(WorkIqTeams.ToolName, tool["name"]!.ToString());
+        Assert.Contains("@Kuryr1, @Kuryr2, @JJ Admin", tool["description"]!.ToString());
+        Assert.Equal(-32601, (await Rpc("""{"jsonrpc":"2.0","id":3,"method":"resources/list"}"""))["error"]!["code"]!.GetValue<int>());
+        var unknown = await Rpc("""{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"other","arguments":{"content":"x"}}}""");
+        Assert.True(unknown["result"]!["isError"]!.GetValue<bool>());
+        var unbound = await Rpc("""{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"SendMessageToChannel","arguments":{"content":"ahoj"}}}""");
+        Assert.True(unbound["result"]!["isError"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public void Work_iq_replies_are_read_from_json_or_the_last_sse_event()
+    {
+        Assert.Equal(1, WorkIqTeams.ParseRpc("""{"id":1}""")!["id"]!.GetValue<int>());
+        Assert.Equal(2, WorkIqTeams.ParseRpc("event: message\ndata: {\"id\":1}\n\ndata: {\"id\":2}\n")!["id"]!.GetValue<int>());
+        Assert.Null(WorkIqTeams.ParseRpc(" "));
+    }
+
+    private static JsonNode ResultJson(IResult result) =>
+        JsonSerializer.SerializeToNode(Assert.IsAssignableFrom<IValueHttpResult>(result).Value)!;
 }

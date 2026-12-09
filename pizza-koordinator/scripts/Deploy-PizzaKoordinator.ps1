@@ -64,7 +64,8 @@ $foundryClientId = & az ad sp show --id $foundryPrincipalId --query appId --outp
 $foundryEndpoint = "https://$FoundryAccount.services.ai.azure.com/api/projects/$FoundryProject"
 
 # Worker identity (internal): pulls its image, calls Foundry and federates with the Agent 365 blueprint.
-# Gateway identity (DMZ): pulls its image and calls only the internal Worker; no Foundry, Graph or blueprint access.
+# Gateway identity (DMZ): pulls its image, calls the internal Worker and federates with the blueprint only to
+# answer in the Teams conversation (Bot Connector); no Foundry or Graph access.
 $registryId = & az acr show -n $Registry --query id --output tsv
 $registryServer = & az acr show -n $Registry --query loginServer --output tsv
 $identities = @{}
@@ -114,7 +115,8 @@ if ($PrepareOnly) {
     return [pscustomobject]@{
         ApiUrl = $apiUrl; MessagingEndpoint = "$apiUrl/api/messages"; ToolAudience = "api://$toolAppId"
         WorkerIdentityClientId = $workerIdentity.clientId; WorkerIdentityPrincipalId = $workerIdentity.principalId
-        GatewayIdentityClientId = $gatewayIdentity.clientId; FoundryEndpoint = $foundryEndpoint
+        GatewayIdentityClientId = $gatewayIdentity.clientId; GatewayIdentityPrincipalId = $gatewayIdentity.principalId
+        FoundryEndpoint = $foundryEndpoint
     }
 }
 if ([string]::IsNullOrWhiteSpace($BlueprintId)) { throw 'BlueprintId is required. Run PrepareOnly, then Register-PizzaKoordinator first.' }
@@ -162,12 +164,15 @@ $worker = & (Join-Path $PSScriptRoot 'Deploy-WorkerSandbox.ps1') -SubscriptionId
     -GatewayEnvironmentName $EnvironmentName -WorkerIdentityId $workerIdentity.id -Image $WorkerImage -Settings $workerSettings `
     -Location $Location -SandboxGroupName $SandboxGroupName -SandboxEnvironmentName $SandboxEnvironmentName -ReplaceWorker:$ReplaceWorker
 
-# Gateway (DMZ): validates Teams and Foundry callers, holds no blueprint credentials and forwards to the Worker.
+# Gateway (DMZ): validates Teams and Foundry callers, forwards to the Worker and sends the replies,
+# 👀 and typing back to Teams with its own blueprint federated credential.
 $gatewaySettings = @(
     'ASPNETCORE_ENVIRONMENT=Production',
     "AZURE_CLIENT_ID=$($gatewayIdentity.clientId)",
     "AzureAd__TenantId=$TenantId",
     "AzureAd__ClientId=$BlueprintId",
+    'AzureAd__ClientCredentials__0__SourceType=SignedAssertionFromManagedIdentity',
+    "AzureAd__ClientCredentials__0__ManagedIdentityClientId=$($gatewayIdentity.clientId)",
     "Gateway__WorkerUrl=$($worker.WorkerUrl)",
     "Gateway__AllowedTenantId=$TenantId",
     "Gateway__ToolAudience=$toolAppId",

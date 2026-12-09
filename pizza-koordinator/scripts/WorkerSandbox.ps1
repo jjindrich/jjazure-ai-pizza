@@ -35,7 +35,8 @@ function New-WorkerSandboxManifest {
     if ($environment['ASPNETCORE_ENVIRONMENT'] -ne 'Production') { throw 'Sandbox Worker must run in Production.' }
     $environment['ASPNETCORE_CONTENTROOT'] = '/app'
     $environment['ASPNETCORE_URLS'] = 'http://+:8080'
-    $hosts = @('login.microsoftonline.com', 'graph.microsoft.com', '*.botframework.com', 'smba.trafficmanager.net')
+    # Entra tokens, Graph (calendar, mail) and Work IQ MCP (Teams channel posts); Teams replies leave via the Gateway.
+    $hosts = @('login.microsoftonline.com', 'graph.microsoft.com', 'agent365.svc.cloud.microsoft')
     foreach ($name in @('Koordinator__OrdersApiUrl', 'Koordinator__FoundryEndpoint')) {
         $uri = $null
         if (-not [Uri]::TryCreate($environment[$name], [UriKind]::Absolute, [ref]$uri) -or

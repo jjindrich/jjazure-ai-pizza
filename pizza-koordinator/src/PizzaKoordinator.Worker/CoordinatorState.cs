@@ -1,6 +1,9 @@
+using System.Collections.Concurrent;
+
 namespace PizzaKoordinator.Worker;
 
-public sealed record ChannelIdentity(string TenantId, string ConversationId, string ServiceUrl, string AgenticIdentity);
+public sealed record ChannelIdentity(string TenantId, string ConversationId, string ServiceUrl, string AgenticIdentity,
+    string? TeamId = null, string? ChannelId = null);
 
 public sealed class TrackedOrder
 {
@@ -12,7 +15,7 @@ public sealed class TrackedOrder
     public bool AdminNotified { get; set; }
 }
 
-public sealed record PreferenceChange(string Id, string Courier, string Summary, string NewSkill, string Diff);
+public sealed record PreferenceChange(string Id, string Courier, string Summary, PreferenceRow Row, string Diff);
 
 // Single-replica in-memory state; see README limitations.
 public sealed class CoordinatorState(TimeProvider time)
@@ -22,8 +25,17 @@ public sealed class CoordinatorState(TimeProvider time)
     private readonly Dictionary<Guid, (int Failures, DateTimeOffset RetryAt)> _announcementRetries = [];
     private readonly Dictionary<string, PreferenceChange> _changes = new(StringComparer.OrdinalIgnoreCase);
 
+    private int _channelPosts;
+
     public ChannelIdentity? Channel { get; set; }
     public string? ConversationId { get; set; }
+
+    /// <summary>Entra object ID to Teams user ID ("29:…") learned from inbound activities, for reply mentions.</summary>
+    public ConcurrentDictionary<string, string> TeamsUserIds { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Counts proactive Work IQ channel posts so a turn can tell whether the agent posted itself.</summary>
+    public int ChannelPosts => Volatile.Read(ref _channelPosts);
+    public void ChannelPosted() => Interlocked.Increment(ref _channelPosts);
 
     public bool TryTrack(Guid orderId)
     {
@@ -128,9 +140,9 @@ public sealed class CoordinatorState(TimeProvider time)
             if (_orders.TryGetValue(orderId, out var order)) order.Courier = null;
     }
 
-    public PreferenceChange AddChange(string courier, string summary, string newSkill, string diff)
+    public PreferenceChange AddChange(string courier, string summary, PreferenceRow row, string diff)
     {
-        var change = new PreferenceChange(Guid.NewGuid().ToString("N")[..6], courier, summary, newSkill, diff);
+        var change = new PreferenceChange(Guid.NewGuid().ToString("N")[..6], courier, summary, row, diff);
         lock (_gate) _changes[change.Id] = change;
         return change;
     }
