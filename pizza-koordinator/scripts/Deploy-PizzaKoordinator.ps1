@@ -183,7 +183,7 @@ try {
         # The app previously ran the whole bridge: switch it to the Gateway identity, then drop the Worker identity.
         & az containerapp identity assign -g $ResourceGroup -n $GatewayApp --user-assigned $gatewayIdentity.id --output none
         & az containerapp registry set -g $ResourceGroup -n $GatewayApp --server $registryServer --identity $gatewayIdentity.id --output none
-        & az containerapp update -g $ResourceGroup -n $GatewayApp --image $GatewayImage --min-replicas 1 --max-replicas 3 `
+        & az containerapp update -g $ResourceGroup -n $GatewayApp --image $GatewayImage --min-replicas 0 --max-replicas 3 `
             --replace-env-vars @gatewaySettings --output none
         $gatewayIdentities = (& az containerapp show -g $ResourceGroup -n $GatewayApp --query identity.userAssignedIdentities -o json |
             ConvertFrom-Json).PSObject.Properties.Name
@@ -194,7 +194,7 @@ try {
     else {
         & az containerapp create -g $ResourceGroup -n $GatewayApp --environment $EnvironmentName --image $GatewayImage `
             --user-assigned $gatewayIdentity.id --registry-server $registryServer --registry-identity $gatewayIdentity.id `
-            --ingress external --target-port 8080 --cpu 0.25 --memory 0.5Gi --min-replicas 1 --max-replicas 3 --env-vars @gatewaySettings --output none
+            --ingress external --target-port 8080 --cpu 0.25 --memory 0.5Gi --min-replicas 0 --max-replicas 3 --env-vars @gatewaySettings --output none
     }
 }
 catch {
